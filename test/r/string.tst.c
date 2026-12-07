@@ -60,9 +60,7 @@ static void scaseTest()
     teqi(scaselesscmp("hello", "Hello"), 0);
     ttrue(scaselessmatch("hello", "Hello"));
 
-    /*
-        sncaselesscmp compares at most n characters and orders by the first difference.
-     */
+    //  sncaselesscmp compares at most n characters and orders by the first difference
     teqi(sncaselesscmp("HELLO", "hello", 5), 0);
     teqi(sncaselesscmp("HELLO", "hellp", 5), -1);
     teqi(sncaselesscmp("hellp", "HELLO", 5), 1);
@@ -97,9 +95,7 @@ static void smatchTest()
     ttrue(sncaselesscontains("Hello", "hello", 5));
     teqi(sncaselesscmp("Hello", "hello", 5), 0);
 
-    /*
-        Exercise bytes 0x80-0xFF, which are invalid signed-char inputs to tolower.
-     */
+    //  Bytes 0x80-0xFF are invalid signed-char inputs to tolower
     {
         char hi[3];
         int  i;
@@ -181,9 +177,7 @@ static void scopyTest()
     rFree(cp);
 }
 
-/*
-    Allocate exactly n bytes so ASan detects scans beyond len.
- */
+//  Allocate exactly n bytes so ASan detects scans beyond len
 static void sncloneUnterminatedTest()
 {
     char  *block, *cp;
@@ -267,6 +261,24 @@ static void snumTest()
     ttrue(sfnumber("1234.345"));
     ttrue(sfnumber("0"));
     ttrue(sfnumber("-1"));
+    ttrue(sfnumber("12"));
+    ttrue(sfnumber("-1.5"));
+    ttrue(sfnumber("1e5"));
+    ttrue(sfnumber("+.5"));
+    ttrue(sfnumber("1.5E-3"));
+
+    //  The character set alone does not make a number
+    tfalse(sfnumber("+-e"));
+    tfalse(sfnumber("1-2"));
+    tfalse(sfnumber("--"));
+    tfalse(sfnumber("1e"));
+    tfalse(sfnumber("1e+"));
+    tfalse(sfnumber("e5"));
+    tfalse(sfnumber("."));
+    tfalse(sfnumber("+"));
+    tfalse(sfnumber("1.2.3"));
+    tfalse(sfnumber("1e5.5"));
+    tfalse(sfnumber("12a"));
 }
 
 static void stemplateTest()
@@ -589,17 +601,13 @@ static void sparseUintTest()
     teqi(rc, 0);
     teqz(value, 10);
 
-    /*
-        A rejected parse must leave the output at zero rather than partially assigned.
-     */
+    //  A rejected parse must leave the output at zero rather than partially assigned
     value = 12345;
     rc = sparseUint("65536", 10, 65535, NULL, &value);
     teqi(rc, R_ERR_WONT_FIT);
     teqz(value, 0);
 
-    /*
-        No sign, no leading whitespace, no empty string. strtol accepts all three.
-     */
+    //  No sign, no leading whitespace, no empty string. strtol accepts all three.
     rc = sparseUint("-1", 10, 255, NULL, &value);
     teqi(rc, R_ERR_BAD_ARGS);
     rc = sparseUint("+1", 10, 255, NULL, &value);
@@ -611,9 +619,7 @@ static void sparseUintTest()
     rc = sparseUint("x", 10, 255, NULL, &value);
     teqi(rc, R_ERR_BAD_ARGS);
 
-    /*
-        Hex digits are not decimal digits, and a radix other than 10 or 16 is rejected.
-     */
+    //  Hex digits are not decimal digits, and a radix other than 10 or 16 is rejected
     rc = sparseUint("ff", 10, 255, NULL, &value);
     teqi(rc, R_ERR_BAD_ARGS);
     rc = sparseUint("10", 8, 255, NULL, &value);
@@ -628,7 +634,7 @@ static void sparseUintTest()
 
     /*
         The caller decides whether a remainder is acceptable, so end must point at the first
-        byte not consumed - including for a parse that consumed nothing.
+        byte not consumed, including for a parse that consumed nothing.
      */
     rc = sparseUint("12abc", 10, 255, &end, &value);
     teqi(rc, 0);
@@ -802,9 +808,7 @@ static void svarargsTest()
     fmtbufvWrapper(buf, sizeof(buf), "%s-%d", "id", 7);
     tmatch(buf, "id-7");
 
-    /*
-        Formatting into a buffer that cannot hold the result truncates and terminates.
-     */
+    //  Formatting into a buffer that cannot hold the result truncates and terminates
     fmtbufvWrapper(buf, 4, "%s", "abcdefgh");
     tmatch(buf, "abc");
 
@@ -828,8 +832,8 @@ static void svarargsTest()
 }
 
 /*
-    scloneDefined distinguishes "absent" from "present but empty" - both return NULL - where
-    sclone returns an empty string and scloneNull returns NULL only for absent.
+    scloneDefined returns NULL for both absent and empty strings, whereas sclone returns an empty
+    string and scloneNull returns NULL only for absent.
  */
 static void scloneDefinedTest()
 {
@@ -844,17 +848,12 @@ static void scloneDefinedTest()
     cp = scloneDefined(NULL);
     tnull(cp);
 
-    /*
-        The contrast that gives the function its name.
-     */
     cp = scloneNull("");
     tmatch(cp, "");
     rFree(cp);
 }
 
-/*
-    svaluei is svalue clamped to int. The clamp is the behaviour worth pinning.
- */
+//  svaluei is svalue clamped to int
 static void svalueiTest()
 {
     teqi(svaluei("1024"), 1024);
@@ -864,9 +863,7 @@ static void svalueiTest()
     teqi(svaluei("2G"), INT_MAX);
     teqi(svaluei("invalid"), 0);
 
-    /*
-        The suffix table in svalue that svalue's own test does not reach.
-     */
+    //  svalue unit suffixes
     teqz(svalue("2mins"), 120);
     teqz(svalue("1hour"), 3600);
     teqz(svalue("1day"), 86400);
@@ -874,17 +871,14 @@ static void svalueiTest()
     teqz(svalue("1sec"), 1);
     teqz(svalue("infinite"), MAXINT64);
 
-    /*
-        Longer than the internal 80-byte scratch buffer: rejected, not overflowed.
-     */
+    //  Longer than the internal 80-byte scratch buffer: rejected, not overflowed
     teqz(svalue("11111111111111111111111111111111111111111111111111"
                 "111111111111111111111111111111111"), 0);
 }
 
 /*
-    The branches the string suite had walked past: the null and length asymmetries in the
-    bounded compares, a full destination in sncat, the unit words svalue accepts, and the
-    defaults stok, sptok and strim apply when handed nothing.
+    Null and length asymmetries in the bounded compares, a full sncat destination, svalue unit
+    words, and the defaults stok, sptok and strim apply when handed nothing.
  */
 static void stringCorners()
 {

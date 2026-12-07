@@ -30,6 +30,13 @@ jobs:
     #   minutes on macOS. The earlier six-minute limit was cutting healthy runs off.
     #
     timeout-minutes: 30
+    #
+    #   Ubuntu 24.04 ships OpenSSL 3.0, below the runtime's 3.5 floor. Canonical still patches it, so
+    #   its legs opt in to the vendor-supported build. In the environment rather than on the make line
+    #   so the suite's scratch builds see it too.
+    #
+    env:
+      CPPFLAGS: ${{ matrix.cppflags }}
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +45,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             install-deps: sudo apt-get update && sudo apt-get install -y gcc build-essential libc6-dev openssl libssl-dev
+            cppflags: -DME_R_TLS_VENDOR_OPENSSL=1
           #
           #   MbedTLS is the only TLS stack on ESP32, so it is built and tested here on every push. A
           #   separate leg rather than an added step: it regenerates the projects for MbedTLS.
@@ -45,6 +53,7 @@ jobs:
           - os: ubuntu-24.04
             tls: mbedtls
             install-deps: sudo apt-get update && sudo apt-get install -y gcc build-essential libc6-dev openssl libssl-dev cmake bzip2
+            cppflags: -DME_R_TLS_VENDOR_OPENSSL=1
           #
           #   aws/tap is pre-tapped on GitHub's macOS runners and is untrusted under Homebrew's tap-trust
           #   policy, so every brew invocation prints a nine-line warning about it. Nothing here uses it,
@@ -312,6 +321,8 @@ jobs:
     name: Security scans
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CPPFLAGS: -DME_R_TLS_VENDOR_OPENSSL=1
     steps:
       - name: Checkout code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

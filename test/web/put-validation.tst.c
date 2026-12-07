@@ -1,5 +1,5 @@
 /*
-    diff-put-validation.tst.c - A PUT body is validated and bounded like any other request body
+    put-validation.tst.c - A PUT body is validated and bounded like any other request body
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

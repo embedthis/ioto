@@ -84,13 +84,8 @@ static void testControllerActionValidation()
 }
 
 /*
-    A request whose signature declares no "response" block is passed through unvalidated, even
-    under strict signatures. web->signature is 0 here, which addresses the root of the signatures
-    file - it has no "response" member, so the lookup misses and the data is allowed.
-
-    Only the accepting paths are exercised here: a validation failure writes an error response to
-    the connection, and these run without a socket. The rejecting paths are covered over HTTP by
-    sig.tst.c and sig-types.tst.c.
+    A signature without a "response" block passes data through, even under strict signatures. Only
+    accepting paths run here, as there is no socket; rejections are covered over HTTP in sig*.tst.c.
  */
 static void testDataValidation()
 {
@@ -128,7 +123,7 @@ static void testDataValidation()
     rFlushBuf(buf);
     result = webValidateData(web, buf, "42", "controller.test_9.request.fields.count", "response");
     ttrue(result);
-    //  The value is written back as a quoted string - webValidateData carries no type information
+    //  The value is written back as a quoted string: webValidateData carries no type information
     tmatch(rBufToString(buf), "\"42\"");
 
     //  A null signature accepts empty data

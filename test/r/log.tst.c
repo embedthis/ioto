@@ -76,9 +76,7 @@ static void errorCodes(void)
     msg = rGetError(-R_ERR_WONT_FIT);
     tmatch(msg, "R_ERR_WONT_FIT");
 
-    /*
-        Past both ends of the table.
-     */
+    //  Past both ends of the table.
     msg = rGetError(-1);
     tmatch(msg, "Unknown error");
     msg = rGetError(9999);
@@ -158,35 +156,25 @@ static void filters(void)
     emit = rEmitLog("debug", "app");
     tfalse(emit);
 
-    /*
-        A type that is not named at all and has no "all" fallback is off.
-     */
+    //  A type that is not named at all and has no "all" fallback is off.
     emit = rEmitLog("trace", "app");
     tfalse(emit);
 
-    /*
-        A disabled source rejects an otherwise enabled type.
-     */
+    //  A disabled source rejects an otherwise enabled type.
     emit = rEmitLog("error", "noisy");
     tfalse(emit);
     emit = rEmitLog("error", "unknown");
     tfalse(emit);
 
-    /*
-        "raw" is always registered by rSetLogFilter so raw output is never filtered out.
-     */
+    //  "raw" is always registered by rSetLogFilter so raw output is never filtered out.
     emit = rEmitLog("raw", "app");
     ttrue(emit);
 
-    /*
-        Null type and source fall back to "info" and "app".
-     */
+    //  Null type and source fall back to "info" and "app".
     emit = rEmitLog(NULL, NULL);
     ttrue(emit);
 
-    /*
-        With "all" as the wildcard, an unnamed source is enabled but an excluded one is not.
-     */
+    //  With "all" as the wildcard, an unnamed source is enabled but an excluded one is not.
     rSetLogFilter("all,!debug", "all,!mbedtls", 1);
     emit = rEmitLog("error", "anything");
     ttrue(emit);
@@ -197,9 +185,7 @@ static void filters(void)
     emit = rEmitLog("error", "mbedtls");
     tfalse(emit);
 
-    /*
-        Neither list given is a no-op, not a reset: the prior filter still applies.
-     */
+    //  Neither list given is a no-op, not a reset: the prior filter still applies.
     rSetLogFilter(NULL, NULL, 1);
     emit = rEmitLog("error", "anything");
     ttrue(emit);
@@ -262,9 +248,7 @@ static void handlers(void)
     teqi(captureCount, 1);
     tmatch(lastType, "debug");
 
-    /*
-        A filtered-out message must not reach the handler at all.
-     */
+    //  A filtered-out message must not reach the handler at all.
     rSetLogFilter("error", "all", 1);
     resetCapture();
     rLog("info", "test", "suppressed");
@@ -298,9 +282,7 @@ static void logv(void)
     teqi(captureCount, 1);
     tmatch(capturedText(), "value=7");
 
-    /*
-        rLogv is gated by the same filter as rLog.
-     */
+    //  rLogv is gated by the same filter as rLog.
     rSetLogFilter("error", "all", 1);
     resetCapture();
     logvWrapper("info", "test", "suppressed");
@@ -337,9 +319,7 @@ static void formats(void)
     text = rBufToString(buf);
     tmatch(text, rGetAppName());
 
-    /*
-        %M appends a newline only when the message does not already end in one.
-     */
+    //  %M appends a newline only when the message does not already end in one.
     rSetLogFormat("%M", 1);
     rFormatLog(buf, "info", "src", "message");
     text = rBufToString(buf);
@@ -394,9 +374,7 @@ static void formats(void)
     text = rBufToString(buf);
     tmatch(text, "[error] mod: boom\n");
 
-    /*
-        The "raw" type bypasses the format entirely.
-     */
+    //  The "raw" type bypasses the format entirely.
     rFormatLog(buf, "raw", "mod", "verbatim");
     text = rBufToString(buf);
     tmatch(text, "verbatim");
@@ -462,17 +440,13 @@ static void logToFile(void)
     fd = rGetLogFile();
     teqi(fd, 1);
 
-    /*
-        A null path clears the destination, so rIsLogSet reports false.
-     */
+    //  A null path clears the destination, so rIsLogSet reports false.
     rc = rSetLogPath(NULL, 1);
     teqi(rc, 0);
     isSet = rIsLogSet();
     tfalse(isSet);
 
-    /*
-        A path that cannot be opened is reported rather than silently accepted.
-     */
+    //  A path that cannot be opened is reported rather than silently accepted.
     rc = rSetLogPath("data/no-such-directory/x.log", 1);
     teqi(rc, R_ERR_CANT_OPEN);
 
@@ -501,9 +475,7 @@ static void combinedSpec(void)
     emit = rEmitLog("error", "other");
     tfalse(emit);
 
-    /*
-        With no source field, the sources default to everything but mbedtls.
-     */
+    //  With no source field, the sources default to everything but mbedtls.
     rc = rSetLog("stdout:error", "%M", 1);
     teqi(rc, 0);
     emit = rEmitLog("error", "anything");
@@ -511,9 +483,7 @@ static void combinedSpec(void)
     emit = rEmitLog("error", "mbedtls");
     tfalse(emit);
 
-    /*
-        A null path is ignored.
-     */
+    //  A null path is ignored.
     rc = rSetLog(NULL, NULL, 1);
     teqi(rc, 0);
 }
@@ -560,9 +530,7 @@ static void rotation(void)
     fd = rGetLogFile();
     ttrue(fd > 2);
 
-    /*
-        Below the threshold nothing moves.
-     */
+    //  Below the threshold nothing moves.
     rBackupLog();
     exists = rFileExists(backupPath);
     tfalse(exists);
@@ -580,9 +548,7 @@ static void rotation(void)
     exists = rFileExists(backupPath);
     ttrue(exists);
 
-    /*
-        The reopened log is empty and still usable.
-     */
+    //  The reopened log is empty and still usable.
     fd = rGetLogFile();
     ttrue(fd > 2);
     written = write(fd, "after rotation\n", 15);
@@ -746,6 +712,68 @@ static void rotationLimits(void)
 
 
 /*
+    A rotation that can neither rename nor reopen the log keeps the open descriptor and reports
+    the path in that log. A root-created log after a privilege drop fails this way.
+ */
+static void rotationFailure(void)
+{
+#if !ME_WIN_LIKE
+    RLogHandler prior;
+    char        dir[ME_MAX_FNAME], path[ME_MAX_FNAME];
+    char        *text, *cp;
+    int         errors, fd, i;
+
+    if (getuid() == 0) {
+        //  Root bypasses the permissions that make the rotation fail
+        return;
+    }
+    sfmtbuf(dir, sizeof(dir), "data/temp-rotfail-%d", (int) getpid());
+    sfmtbuf(path, sizeof(path), "%s/test.log", dir);
+    mkdir(dir, 0755);
+    unlink(path);
+
+    rSetLogFormat("%M", 1);
+    rSetLogFilter("all", "all", 1);
+    prior = rSetLogHandler(rDefaultLogHandler);
+    rSetLogRotation(4096, 2);
+    teqi(rSetLogPath(path, 1), 0);
+    fd = rGetLogFile();
+    ttrue(fd > 2);
+
+    chmod(path, 0400);
+    chmod(dir, 0500);
+    for (i = 0; i < 100; i++) {
+        rLog("info", "flood", "%0199d", i);
+    }
+    teqi(rGetLogFile(), fd);
+    rLog("info", "flood", "after failed rotation");
+    teqi(rGetLogFile(), fd);
+
+    rSetLogHandler(prior);
+    rSetLogRotation(LOG_SIZE, LOG_COUNT);
+    rSetLogPath("stdout", 1);
+    chmod(dir, 0755);
+    chmod(path, 0600);
+
+    text = rReadFile(path, NULL);
+    tnotnull(text);
+    ttrue(scontains(text, "Cannot open log file") != 0);
+    ttrue(scontains(text, path) != 0);
+    ttrue(scontains(text, "after failed rotation") != 0);
+    //  One error per size interval, not one per message
+    errors = 0;
+    for (cp = text; (cp = scontains(cp, "Cannot open log file")) != 0; cp++) {
+        errors++;
+    }
+    ttrue(errors > 0 && errors <= 100 * 200 / 4096 + 1);
+    rFree(text);
+    unlink(path);
+    rmdir(dir);
+#endif
+}
+
+
+/*
     Check that request-controlled log bytes cannot create records or terminal escapes.
  */
 static void controlBytes(void)
@@ -774,7 +802,7 @@ static void controlBytes(void)
     //  Ordinary text is unchanged, including line structure, tabs and UTF-8
     rFormatLog(buf, "info", "web", "one\ttwo\nthree\r\nfour \xc3\xa9 \\x41 [1m");
     text = rBufToString(buf);
-    tmatch(text, "one\ttwo\nthree\r\nfour \xc3\xa9 \\x41 [1m\n");
+    tmatch(text, "one\ttwo\nthree\r\nfour \xc3\xa9 \\x5cx41 [1m\n");
 
 
     rFormatLog(buf, "error", "web", "\x1b");
@@ -899,17 +927,14 @@ static void diagnostics(void)
     ttrue(captureCount > 0);
     ttrue(scontains(capturedText(), "no location") != 0);
 
-    /*
-        rBreakpoint is a no-op unless DEBUG_PAUSE is configured. Calling it must be safe.
-     */
+    //  rBreakpoint is a no-op unless DEBUG_PAUSE is configured. Calling it must be safe.
     rBreakpoint();
 }
 
 
 /*
-    rMetrics formats each value according to the type name beside it. Only the string form was
-    exercised, so the int, int64 and boolean branches - each of which pulls a different type off
-    the varargs - were never run and a wrong va_arg there would not have been noticed.
+    rMetrics formats each value according to the type name beside it. The int, int64 and boolean
+    branches each pull a different type off the varargs.
  */
 static void metricTypes(void)
 {
@@ -987,6 +1012,7 @@ int main(void)
     rotation();
     rotationDefault();
     rotationLimits();
+    rotationFailure();
     controlBytes();
     controlBytesInFile();
     logAllRequest();

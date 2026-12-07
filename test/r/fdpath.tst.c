@@ -3,7 +3,7 @@
 
     rGetFdPath returns the name the file system actually resolved a descriptor to, which is not
     necessarily the name the caller passed to open(). Callers use it to reject a request that
-    reached a file by a spelling other than its own - the basis of path containment and of
+    reached a file by a spelling other than its own: the basis of path containment and of
     case-variant authorization checks on case-folding file systems.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.

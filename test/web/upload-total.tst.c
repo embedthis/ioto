@@ -58,7 +58,7 @@ static void testChunkedTotal(void)
 
     host = startTestHost("{ web: { documents: './site', listen: ['" ENDPOINT "'], "
                          "limits: { body: '8K', upload: '1K' }, "
-                         "routes: [ { match: '/test/', handler: 'action' }, {} ] } }");
+                         "routes: [ { match: '/test/', handler: 'action', upload: true }, {} ] } }");
     if (!host) {
         return;
     }

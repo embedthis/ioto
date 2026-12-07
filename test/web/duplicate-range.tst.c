@@ -1,14 +1,8 @@
 /*
     duplicate-range.tst.c - A repeated Range or If-Range header is refused
 
-    parseRangeHeader assigns the list head unconditionally, so a second Range header overwrote the
-    pointer and orphaned the whole previous list - up to sixteen nodes per header, unrecoverable for
-    the life of the process. A request under the shipped 10K header limit could carry hundreds of
-    them, so one keep-alive connection leaked tens of megabytes while serving normal-looking
-    responses. A repeated If-Range leaked its cloned ETag the same way.
-
-    Content-Length, Transfer-Encoding and Authorization are already refused when repeated; these two
-    now are too, which also removes the framing ambiguity of two disagreeing Range headers.
+    Like Content-Length, Transfer-Encoding and Authorization, a repeated Range or If-Range is ambiguous
+    and must be refused.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

@@ -1,5 +1,5 @@
 /*
-    duplicate-headers.tst.c - Reject ambiguous authentication and framing headers (issue 20)
+    duplicate-headers.tst.c - Reject ambiguous authentication and framing headers
 
     Copyright (c) Embedthis Pty Ltd. All Rights Reserved.
     This software is distributed under a commercial license. Consult LICENSE.md for details.

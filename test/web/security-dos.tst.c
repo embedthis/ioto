@@ -247,20 +247,14 @@ static void testRequestTimeout(void)
         return;
     }
     /*
-        Send an incomplete request: the request line and one header, no header terminator. The
-        length was hard-coded at 44 for a 43-byte string, which sent the NUL terminator as a
-        request byte.
+        Send an incomplete request: the request line and one header, no header terminator.
      */
     partial = "GET /index.html HTTP/1.1\r\nHost: localhost\r\n";
     rc = rWriteSocket(sock, partial, slen(partial), rGetTicks() + 1000);
     if (rc > 0) {
         /*
-            What the server owes this client is a 408, and that is asserted in timeout-408.tst.c
-            against an in-process host with a one second parse budget. It cannot be asserted here:
-            this suite's web.json5 sets web.timeouts.parse to 60 seconds, longer than a test may
-            wait, so the read below always returns before the server could have acted. What this
-            case still covers is that an abandoned partial request neither hangs the suite nor
-            disturbs the connection that follows.
+            The 408 is asserted in timeout-408.tst.c; this suite's parse timeout is too long to wait
+            for. Here an abandoned partial request must not hang or disturb the next connection.
          */
         (void) rReadSocket(sock, response, sizeof(response) - 1, rGetTicks() + 2000);
     }

@@ -43,9 +43,6 @@
 #elif defined(_WIN32) || defined(_WIN64) || defined(__CYGWIN__)
     #define UCTX_ARCH UCTX_WINDOWS
 
-#elif defined(__alpha__)
-    #define UCTX_ARCH UCTX_ALPHA
-
 #elif defined(__arm64__) || defined(__aarch64__)
     #define UCTX_ARCH UCTX_ARM64
 
@@ -61,17 +58,17 @@
 #elif defined(_M_IA64)
     #define UCTX_ARCH UCTX_ITANIUM
 
-#elif defined(__mips__)
-    #define UCTX_ARCH UCTX_MIPS
-
 #elif defined(__mips64)
     #define UCTX_ARCH UCTX_MIPS64
 
+#elif defined(__mips__)
+    #define UCTX_ARCH UCTX_MIPS
+
+#elif defined(__ppc64__) || defined(__powerpc64__) || defined(__PPC64__)
+    #define UCTX_ARCH UCTX_PPC64
+
 #elif defined(__ppc__) || defined(__powerpc__) || defined(__ppc)
     #define UCTX_ARCH UCTX_PPC
-
-#elif defined(__ppc64__)
-    #define UCTX_ARCH UCTX_PPC64
 
 #elif defined(__sparc__)
     #define UCTX_ARCH UCTX_SPARC
@@ -92,11 +89,8 @@
 // Not supported yet
     #define UCTX_ARCH UCTX_XTENSA
 
-#elif __loongarch__ || __loongarch64
-    #define UCTX_ARCH UCTX_LOONGARCH
-
 #else
-//  Fallback is to use PTHREADS emulation
+//  Fallback (includes architectures without a backend, such as Alpha and LoongArch) is to use PTHREADS emulation
     #define UCTX_ARCH UCTX_PTHREADS
 #endif
 

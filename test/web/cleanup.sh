@@ -11,6 +11,6 @@ else
     cat web.log web.out 2>/dev/null
 fi
 
-rm -f tmp/*
+rm -fr tmp/*
 rm -rf site/upload/*
 rm -rf site-evil-*/

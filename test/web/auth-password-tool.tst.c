@@ -80,12 +80,13 @@ static void testToolHashVerifies(void)
 
 /*
     An unknown user is checked against a decoy with the default bcrypt cost, so a miss costs about the same
-    as a wrong password for a known user.
+    as a wrong password for a known user. Each check takes well under a millisecond, so the fastest of several
+    interleaved checks is compared: a total is skewed by any one preemption on a busy host.
  */
 static void testUnknownUserCost(void)
 {
     WebHost *host;
-    Ticks   start, known, unknown;
+    Ticks   start, elapsed, known, unknown;
     char    *stored;
     int     i;
 
@@ -93,18 +94,19 @@ static void testUnknownUserCost(void)
         return;
     }
     stored = toolHash("admin", "web", "Synthetic-Test-1");
+    known = unknown = MAXINT64;
 
-    start = rGetHiResTicks();
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 20; i++) {
+        start = rGetHiResTicks();
         webCheckPassword(host, "admin", "wrong-password", stored);
-    }
-    known = rGetHiResTicks() - start;
+        elapsed = rGetHiResTicks() - start;
+        known = min(known, elapsed);
 
-    start = rGetHiResTicks();
-    for (i = 0; i < 5; i++) {
+        start = rGetHiResTicks();
         webCheckPassword(host, "nosuchuser", "wrong-password", NULL);
+        elapsed = rGetHiResTicks() - start;
+        unknown = min(unknown, elapsed);
     }
-    unknown = rGetHiResTicks() - start;
 
     tinfo("known %lld, unknown %lld", (long long) known, (long long) unknown);
     ttrue(unknown * 2 >= known, "An unknown user must cost at least half of a known user's check");

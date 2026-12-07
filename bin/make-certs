@@ -15,44 +15,17 @@ if [ ! -f certs/openssl.conf ] ; then
     exit 2
 fi
 if [ ! -f certs/test.crt ] ; then
-(
-	cd certs >/dev/null
-	
-	set -e
-    rm -f *.pem ca.* *.csr ec.crt ec.key test.crt test.key self.crt self.key
-
-    if [ ! -f ca.srl ] ; then
-        echo 01 >ca.srl
+    (
+        set -e
+        cd certs
+        rm -fr dist *.pem *.csr *.old ca.db* ca.srl ca.crt ca.key ec.crt ec.key test.crt test.key self.crt self.key
+        make build SRC=.
+        mv dist/*.crt dist/*.key .
+        rmdir dist
+    ) >certs.log 2>&1
+    if [ $? != 0 ] ; then
+        cat certs.log
+        exit 2
     fi
-    if [ ! -f ca.db ] ; then
-        touch ca.db
-    fi
-	echo ; echo
-	echo Make certificate authority
-	openssl genrsa -out ca.key 2048
-	openssl req -config openssl.conf -new -x509 -days 3650 -key ca.key -out ca.crt -extensions caExtensions
-
-	echo ; echo
-	echo Self-signed Certificate: self.crt
-	openssl genrsa -out self.key 2048
-	openssl req -new -x509 -days 3650 -key self.key -out self.crt <self.ans
-
-	echo ; echo
-	echo Test Certificate: test.crt
-	openssl genrsa -out test.key 2048
-	openssl req -new -key test.key -out test.csr <test.ans
-	openssl ca -batch -config openssl.conf -notext -in test.csr -out test.crt -extensions server
-
-	echo ; echo
-	echo Make test server certificate for web server
-	openssl ecparam -genkey -name prime256v1 -out ec.key
-	openssl req -new -key ec.key -out ec.csr <ec.ans
-	openssl req -x509 -days 3650 -key ec.key -in ec.csr -out ec.crt
-) >certs.log 2>&1
-fi
-
-if [ $? != 0 ] ; then
-	cat certs.log
-	exit 2
 fi
 rm -f certs.log

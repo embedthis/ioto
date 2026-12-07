@@ -9,6 +9,23 @@
 #include <pthread.h>
 #endif
 
+/*
+    ASan frames are several times larger. An unbounded recursion over 5000 levels still overflows the scaled stack.
+ */
+#if defined(__has_feature)
+    #if __has_feature(address_sanitizer)
+        #define TEST_ASAN 1
+    #endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+    #define TEST_ASAN 1
+#endif
+#if TEST_ASAN
+    #define STACK_SCALE 4
+#else
+    #define STACK_SCALE 1
+#endif
+
 #ifndef ME_JSON_MAX_RECURSION
 #define ME_JSON_MAX_RECURSION 32
 #endif
@@ -106,7 +123,7 @@ static void smallStackTest(void)
     teqi(rc, 0);
     // Linux aarch64 can require more than 32K even when setstacksize accepts that size.
     minStack = sysconf(_SC_THREAD_STACK_MIN);
-    stackSize = 32 * 1024;
+    stackSize = 32 * 1024 * STACK_SCALE;
     if (minStack > 0 && (size_t) minStack > stackSize) {
         stackSize = (size_t) minStack;
     }

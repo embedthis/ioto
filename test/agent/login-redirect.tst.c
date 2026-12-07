@@ -1,13 +1,8 @@
 /*
     login-redirect.tst.c - The login and logout redirects keep the client on its own origin
 
-    The built-in login and logout actions answer a success with a 302. Built as an absolute URI
-    from the backend socket, that Location names the backend's scheme and port, so behind a
-    TLS-terminating proxy the user is sent to a plaintext internal address right after
-    authenticating. A same-origin redirect is a relative reference (RFC 9110 10.2.2), so the
-    client keeps the scheme, host and port it used.
-
-    Each assertion is on the exact Location: anything carrying "://" has named an origin.
+    The Location must be a relative reference (RFC 9110 10.2.2) so a client behind a TLS-terminating proxy keeps
+    its scheme, host and port. Anything carrying "://" has named an origin.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

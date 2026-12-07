@@ -1,10 +1,8 @@
 /*
     configured-headers.tst.c - Response headers supplied by the host configuration
 
-    The agent ships a headers block (its CORS policy among them). A configured header must
-    appear on every response the server writes: a file, an action, an error, a HEAD, over TLS.
-    A configured header overrides the code baseline for that name; a baseline header the
-    configuration does not name is still emitted; values pass through verbatim.
+    A configured header appears on every response and overrides the baseline for that name. Baseline
+    headers the configuration does not name are still emitted.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

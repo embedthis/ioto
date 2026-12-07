@@ -377,9 +377,7 @@ static void printfOutput()
     sfmtbuf(path, sizeof(path), "data/temp-printf-%d.out", (int) getpid());
     unlink(path);
 
-    /*
-        rFprintf takes the stream, so no redirection is needed.
-     */
+    //  rFprintf takes the stream, so no redirection is needed.
     fp = fopen(path, "w");
     tnotnull(fp);
     len = rFprintf(fp, "value %d and %s\n", 42, "text");
@@ -394,9 +392,7 @@ static void printfOutput()
     len = rFprintf(NULL, "%s", "nowhere");
     teqz(len, R_ERR_BAD_HANDLE);
 
-    /*
-        rPrintf writes to descriptor 1, so redirect it around the call and put it back.
-     */
+    //  rPrintf writes to descriptor 1, so redirect it around the call and put it back.
     unlink(path);
     saved = dup(1);
     ttrue(saved >= 0);
@@ -443,25 +439,19 @@ static void printfGrowth()
     char  *buf;
     ssize len;
 
-    /*
-        Far larger than the formatter's initial allocation, so the growth loop runs many times.
-     */
+    //  Far larger than the formatter's initial allocation, so the growth loop runs many times.
     buf = NULL;
     len = saprintf(&buf, 0, "%s", "0123456789");
     teqz(len, 10);
     rFree(buf);
 
-    /*
-        Exceed the initial buffer size while staying below the width cap.
-     */
+    //  Exceed the initial buffer size while staying below the width cap.
     buf = sfmt("%0*d", 4000, 1);
     tnotnull(buf);
     teqz(slen(buf), 4000);
     rFree(buf);
 
-    /*
-        A caller-supplied buffer cannot grow: the result is truncated and still terminated.
-     */
+    //  A caller-supplied buffer cannot grow: the result is truncated and still terminated.
     len = rSnprintf(tiny, sizeof(tiny), "%s", "0123456789abcdef");
     teqz(len, 16);
     teqi(tiny[sizeof(tiny) - 1], 0);
@@ -477,9 +467,7 @@ static void printfGrowth()
     teqz(len, R_ERR_MEMORY);
     tnull(buf);
 
-    /*
-        A result that fits inside maxsize is returned normally.
-     */
+    //  A result that fits inside maxsize is returned normally.
     buf = NULL;
     len = saprintf(&buf, 64, "%s", "fits");
     teqz(len, 4);
@@ -489,10 +477,8 @@ static void printfGrowth()
 
 
 /*
-    Conversions and modifiers the suite had never asked for. Each of these is a branch in
-    innerSprintf or outNum that was at zero coverage: the thousands separator, precision and
-    width from arguments, the L and z length modifiers, the octal prefix, and the argument
-    guards on the entry points.
+    Conversions and modifiers: the thousands separator, precision and width from arguments, the
+    L and z length modifiers, the octal prefix, and the argument guards on the entry points.
  */
 static void formatCorners()
 {

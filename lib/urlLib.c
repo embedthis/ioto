@@ -84,10 +84,13 @@ static Ticks timeout = ME_URL_TIMEOUT;
 
 static int connectHost(Url *up);
 static int fetch(Url *up, cchar *method, cchar *uri, cvoid *data, size_t len, cchar *headers);
+static cchar *findHeaderValue(cchar *headers, size_t size, cchar *name);
 static ssize getContentLength(cchar *headers, size_t length);
+static bool requestsClose(cchar *headers, size_t size);
 static char *getHeader(char *line, char **key, char **value, int flags);
 static bool isprintable(cchar *s, size_t len);
 static bool isWireSafe(cchar *s);
+static cchar *nextHeader(cchar *cp, cchar *end);
 static void parseEvents(Url *up);
 static bool parseHeaders(Url *up);
 static int parseResponse(Url *up, size_t size);
@@ -482,7 +485,8 @@ PUBLIC char *urlGet(cchar *uri, cchar *headersFmt, ...)
         rFree(headers);
         return NULL;
     }
-    if ((response = urlGetResponse(up)) == 0) {
+    //  A body that failed or was cut off at the buffer limit is not a successful response
+    if ((response = urlGetResponse(up)) == 0 || up->error) {
         urlFree(up);
         rFree(headers);
         return NULL;
@@ -535,7 +539,8 @@ PUBLIC char *urlPost(cchar *uri, cvoid *data, size_t len, cchar *headersFmt, ...
         rFree(headers);
         return NULL;
     }
-    if ((response = urlGetResponse(up)) == 0) {
+    //  A body that failed or was cut off at the buffer limit is not a successful response
+    if ((response = urlGetResponse(up)) == 0 || up->error) {
         urlFree(up);
         rFree(headers);
         return NULL;
@@ -628,7 +633,7 @@ PUBLIC Json *urlJson(Url *up, cchar *method, cchar *uri, cvoid *data, size_t len
     return json;
 }
 
-/* Positive timeout bounds the whole request; zero uses runtime socket-wait limits; negative disables deadlines. */
+//  Positive timeout bounds the whole request; zero uses runtime socket-wait limits; negative disables deadlines
 static void setDeadline(Url *up)
 {
     if (!up) {
@@ -766,7 +771,7 @@ PUBLIC ssize urlWriteFile(Url *up, cchar *path)
     if (!up || path == NULL) {
         return R_ERR_BAD_ARGS;
     }
-    if ((fd = open(path, O_RDONLY, 0)) < 0) {
+    if ((fd = open(path, O_RDONLY | O_BINARY | O_CLOEXEC, 0)) < 0) {
         return urlError(up, "Cannot open %s", path);
     }
     total = 0;
@@ -825,7 +830,7 @@ static int readHeaders(Url *up)
 
     /*
         RFC 7230 3.3: a 1xx is interim. Discard it and keep reading until the final response
-        arrives. 101 is excluded -- it is the final response to a WebSocket upgrade. A server
+        arrives. 101 is excluded: it is the final response to a WebSocket upgrade. A server
         that never stops sending interim responses is a CPU sink, so their number is bounded.
      */
     interim = 0;
@@ -1060,8 +1065,8 @@ static ssize readSocket(Url *up, size_t bufsize)
     rReserveBufSpace(bp, space);
     toRead = min(rGetBufSpace(bp), up->rxRemaining);
     if ((nbytes = rReadSocket(up->sock, bp->end, toRead, up->deadline)) < 0) {
-        if (up->closeFrame && rIsSocketEof(up->sock)) {
-            //  The close is the end of the body, not a truncated read
+        if (up->closeFrame && rIsSocketEof(up->sock) && !(up->sock->flags & R_SOCKET_ABORTED)) {
+            //  An orderly close is the end of the body. A reset or a TLS close without close_notify truncates it.
             up->rxRemaining = 0;
             return (ssize) rGetBufLength(bp);
         }
@@ -1116,10 +1121,8 @@ static ssize readUntil(Url *up, cchar *until, size_t limit)
     scanned = 0;
 
     /*
-        Search only what a previous pass has not seen, less the length of a pattern that may
-        straddle the boundary, so a server dribbling bytes cannot make each read rescan the whole
-        buffer. The deadline is checked here as well because a read that always finds a byte
-        waiting never waits, and the wait is where the socket enforces it.
+        Rescan only new data (less a pattern straddling the boundary) so a dribbling server cannot force
+        quadratic scanning. Check the deadline here too: a read that always finds data never waits on the socket.
      */
     while ((end = strstr(&bp->start[scanned], until)) == 0) {
         scanned = rGetBufLength(bp) > ulen ? rGetBufLength(bp) - ulen + 1 : 0;
@@ -1249,10 +1252,16 @@ PUBLIC int urlParse(Url *up, cchar *uri)
     }
     if ((next = scontains(tok, "://")) != 0) {
         hasScheme = 1;
-        if (next > tok) {
-            up->scheme = tok;
-        }
         *next = 0;
+        if (next > tok) {
+            //  RFC 3986 3.1: the scheme is case-insensitive. It selects the transport, so refuse an unknown one.
+            up->scheme = slower(tok);
+        }
+        if (!smatch(up->scheme, "http") && !smatch(up->scheme, "https") && !smatch(up->scheme, "ws") &&
+            !smatch(up->scheme, "wss")) {
+            urlError(up, "Unsupported URL scheme");
+            return R_ERR_BAD_ARGS;
+        }
         if (smatch(up->scheme, "https") || smatch(up->scheme, "wss")) {
             up->port = 443;
         }
@@ -1299,9 +1308,8 @@ PUBLIC int urlParse(Url *up, cchar *uri)
         return R_ERR_BAD_STATE;
     }
     /*
-        The host, path and query go onto the wire as they are. A control character or space in
-        any of them ends the request line early, and CR LF lets a URL supplied by a remote party,
-        such as a redirect or an upload location, inject headers or a whole second request.
+        The host, path and query go onto the wire verbatim. A control character or space would end the request
+        line early, and CR LF in a remotely supplied URL (e.g. a redirect) could inject headers or a second request.
      */
     if (!isWireSafe(up->host) || !isWireSafe(up->path) || !isWireSafe(up->query)) {
         urlError(up, "Invalid character in URL");
@@ -1360,7 +1368,7 @@ PUBLIC RBuf *urlGetResponseBuf(Url *up)
                     break;
                 }
             }
-            /* A failed reservation at ME_R_MAX_BUF must not increase the readable buffer size. */
+            //  A failed reservation at ME_R_MAX_BUF must not increase the readable buffer size
             if (rReserveBufSpace(buf, len) < 0) {
                 urlError(up, "Response too big");
                 break;
@@ -1432,6 +1440,20 @@ PUBLIC int urlGetStatus(Url *up)
 }
 
 /*
+    Step from a tokenized header name to the next name. The value, which may be empty, is followed by the
+    nulls that replaced "\r\n" and any trailing white space trimmed from it.
+ */
+static cchar *nextHeader(cchar *cp, cchar *end)
+{
+    cp += slen(cp) + 1;
+    if (cp < end) {
+        cp += slen(cp);
+        while (cp < end && *cp == '\0') cp++;
+    }
+    return cp;
+}
+
+/*
     Headers have been tokenized with a null replacing the ":" and "\r\n"
  */
 PUBLIC cchar *urlGetHeader(Url *up, cchar *header)
@@ -1448,7 +1470,7 @@ PUBLIC cchar *urlGetHeader(Url *up, cchar *header)
     end = up->rxHeaders->end;
     value = 0;
 
-    for (cp = start; cp < end; cp++) {
+    for (cp = start; cp < end; cp = nextHeader(cp, end)) {
         if (scaselessmatch(cp, header)) {
             cp += slen(cp) + 1;
             if (cp > end) {
@@ -1458,12 +1480,6 @@ PUBLIC cchar *urlGetHeader(Url *up, cchar *header)
             while (*cp == ' ') cp++;
             value = cp;
             break;
-        }
-        //  Step over header
-        cp += slen(cp) + 1;
-        if (cp < end) {
-            //  Step over value, which may be empty
-            cp += slen(cp) + 1;
         }
     }
     return value;
@@ -1489,7 +1505,7 @@ PUBLIC char *urlGetCookie(Url *up, cchar *name)
     /*
         Scan with vp so cp remains at the header start for the next step.
      */
-    for (cp = start; cp < end; cp++) {
+    for (cp = start; cp < end; cp = nextHeader(cp, end)) {
         if (scaselessmatch(cp, "Set-Cookie")) {
             vp = cp + slen(cp) + 1;
             if (vp > end) {
@@ -1499,7 +1515,7 @@ PUBLIC char *urlGetCookie(Url *up, cchar *name)
             while (isWhite(*vp)) vp++;
             /*
                 RFC 6265 5.2: the name runs to the first "=", trimmed of white space, and a
-                Set-Cookie with no "=" is ignored. The whole name must match -- comparing only
+                Set-Cookie with no "=" is ignored. The whole name must match: comparing only
                 the cookie's own length would let "sid" answer a request for "sidx".
              */
             for (ep = vp; *ep && *ep != '='; ep++) {
@@ -1519,47 +1535,66 @@ PUBLIC char *urlGetCookie(Url *up, cchar *name)
                 }
             }
         }
-        //  Step over header
-        cp += slen(cp) + 1;
-        if (cp < end) {
-            //  Step over value, which may be empty
-            cp += slen(cp) + 1;
-        }
     }
     return value;
 }
 
-static ssize getContentLength(cchar *headers, size_t size)
+/*
+    Find the value of a header in a raw request header block. Returns NULL if the header is absent.
+ */
+static cchar *findHeaderValue(cchar *headers, size_t size, cchar *name)
 {
-    cchar  *cp, *end, *header;
+    cchar  *cp, *end;
     size_t len;
 
     if (!headers) {
-        return -1;
-    }
-    if (size < 0) {
-        return -1;
+        return NULL;
     }
     end = &headers[size];
-    header = "content-length";
-    len = slen(header);
+    len = slen(name);
 
+    //  Each pass starts at the beginning of a line
     for (cp = headers; cp < end; cp++) {
-        if (sncaselesscmp(cp, header, len) == 0) {
+        if (sncaselesscmp(cp, name, len) == 0 && cp[len] == ':') {
             cp += len + 1;
-            while (*cp == ' ') cp++;
-            return stoi(cp);
+            while (*cp == ' ' || *cp == '\t') cp++;
+            return cp;
         }
-        //  Step over header
-        cp += len + 1;
-        if (cp < end && *cp) {
-            //  Step over value
-            if ((cp = schr(cp, '\n')) == 0) {
-                break;
-            }
+        if ((cp = schr(cp, '\n')) == 0) {
+            break;
         }
     }
-    return -1;
+    return NULL;
+}
+
+static ssize getContentLength(cchar *headers, size_t size)
+{
+    cchar *value;
+
+    if ((value = findHeaderValue(headers, size, "content-length")) == 0) {
+        return -1;
+    }
+    return stoi(value);
+}
+
+/*
+    Test if a raw request header block has a Connection header with the "close" option (RFC 9112 9.6)
+ */
+static bool requestsClose(cchar *headers, size_t size)
+{
+    cchar *cp;
+
+    if ((cp = findHeaderValue(headers, size, "connection")) == 0) {
+        return 0;
+    }
+    while (*cp && *cp != '\r' && *cp != '\n') {
+        while (*cp == ' ' || *cp == '\t' || *cp == ',') cp++;
+        if (sncaselesscmp(cp, "close", 5) == 0 && (cp[5] == '\0' || schr(" \t,\r\n", cp[5]))) {
+            return 1;
+        }
+        while (*cp && *cp != ',' && *cp != '\r' && *cp != '\n') cp++;
+    }
+    return 0;
 }
 
 /*
@@ -1574,7 +1609,7 @@ static char *getHeader(char *line, char **key, char **value, int flags)
         return 0;
     }
     if (flags & HDR_HTTP) {
-        /* Reject obsolete header folding to preserve response framing (RFC 9112 5.2). */
+        //  Reject obsolete header folding to preserve response framing (RFC 9112 5.2)
         if (isWhite(*line)) {
             return 0;
         }
@@ -1695,12 +1730,15 @@ static bool parseHeaders(Url *up)
             up->chunked = URL_CHUNK_START;
         }
     }
+    if (up->status < URL_CODE_OK && up->status != URL_CODE_SWITCHING) {
+        //  An interim response has no body of its own: what follows it is the next response
+        return 1;
+    }
     if (up->status == URL_CODE_NO_CONTENT || up->status == URL_CODE_NOT_MODIFIED ||
         smatch(up->method, "HEAD")) {
         /*
-            RFC 7230 3.3: these never have a body, whatever Content-Length claims. Anything still
-            buffered is not ours -- on a connection we would otherwise reuse it is the start of the
-            next response -- so discard it and do not reuse the connection.
+            RFC 7230 3.3: these never have a body, whatever Content-Length claims. Anything still buffered
+            belongs to a following response, so discard it and do not reuse the connection.
          */
         up->rxRemaining = 0;
         if (rGetBufLength(up->rx) > 0) {
@@ -1708,10 +1746,7 @@ static bool parseHeaders(Url *up)
             up->close = 1;
         }
     } else if (up->chunked) {
-        /*
-            Transfer-Encoding overrides Content-Length. Disable connection reuse for this ambiguous pair (RFC 9112
-            6.3).
-         */
+        //  Transfer-Encoding overrides Content-Length. Disable connection reuse for this ambiguous pair (RFC 9112 6.3).
         if (up->rxLen >= 0) {
             up->rxLen = -1;
             up->close = 1;
@@ -1720,13 +1755,17 @@ static bool parseHeaders(Url *up)
     } else if (up->rxLen < 0) {
         /*
             RFC 7230 3.3.3 case 7: with neither Content-Length nor a transfer coding the body runs
-            to the connection close, which is how an HTTP/1.0 server frames a response of unknown
-            length. The socket EOF is the end of the body here, not a truncated read.
+            to the connection close (HTTP/1.0 style). The socket EOF is the end of the body, not a truncation.
          */
         up->closeFrame = 1;
         up->close = 1;
         up->rxRemaining = URL_UNLIMITED;
     } else {
+        //  Discard surplus bytes before exposing the response buffer.
+        if (rGetBufLength(up->rx) > up->rxRemaining) {
+            up->rx->end = up->rx->start + up->rxRemaining;
+            up->close = 1;
+        }
         up->rxRemaining -= min(rGetBufLength(up->rx), up->rxRemaining);
     }
     return 1;
@@ -1752,7 +1791,8 @@ PUBLIC void urlSetDefaultTimeout(Ticks value)
 PUBLIC int urlWriteHeaders(Url *up, cchar *headers)
 {
     RBuf  *buf;
-    cchar *hostFmt, *protocol, *query, *qsep, *startHeaders;
+    cchar *hostFmt, *protocol, *query, *qsep;
+    size_t headersLen;
 
     if (!up) {
         return R_ERR_BAD_ARGS;
@@ -1774,11 +1814,11 @@ PUBLIC int urlWriteHeaders(Url *up, cchar *headers)
     if (up->boundary) {
         rPutToBuf(buf, "Content-Type: multipart/form-data; boundary=%s\r\n", &up->boundary[2]);
     }
-    startHeaders = rGetBufEnd(buf);
+    headersLen = slen(headers);
     if (headers) {
         rPutStringToBuf(buf, headers);
     }
-    if (!sncaselesscontains(headers, "host:", 0)) {
+    if (!findHeaderValue(headers, headersLen, "host")) {
         /*
             RFC 7230 5.4: an IPv6 literal must be bracketed, or the last group reads as a port.
             urlParse strips the brackets for connecting, so put them back here.
@@ -1792,7 +1832,7 @@ PUBLIC int urlWriteHeaders(Url *up, cchar *headers)
     }
 #if URL_AUTH
     // Add authentication header if credentials are set and no Authorization header in provided headers
-    if (!sncaselesscontains(headers, "authorization:", 0)) {
+    if (!findHeaderValue(headers, headersLen, "authorization")) {
         char *authHeader = buildAuthHeader(up);
         if (authHeader) {
             rPutStringToBuf(buf, authHeader);
@@ -1833,7 +1873,10 @@ PUBLIC int urlWriteHeaders(Url *up, cchar *headers)
     } else {
         up->txLen = getContentLength(rBufToString(buf), rGetBufLength(buf));
     }
-    if (up->txLen < 0 && scaselessmatch(up->method, "GET") && !sncaselesscontains(headers, "Transfer-Encoding", 0)) {
+    if (requestsClose(rBufToString(buf), rGetBufLength(buf))) {
+        up->close = 1;
+    }
+    if (up->txLen < 0 && scaselessmatch(up->method, "GET") && !findHeaderValue(headers, headersLen, "transfer-encoding")) {
         up->txLen = 0;
     }
     if (up->txLen < 0) {
@@ -1857,12 +1900,6 @@ PUBLIC int urlWriteHeaders(Url *up, cchar *headers)
     if (rWriteSocket(up->sock, rBufToString(buf), rGetBufLength(buf), up->deadline) != (ssize) rGetBufLength(buf)) {
         return urlError(up, "Cannot send request");
     }
-    //  Preserve pure headers in the buffer for retries by SSE
-    rAdjustBufStart(buf, startHeaders - rGetBufStart(buf));
-    if (up->txLen >= 0 || up->boundary) {
-        rAdjustBufEnd(buf, -2);
-    }
-    rCompactBuf(buf);
     up->wroteHeaders = 1;
     return 0;
 }
@@ -1922,7 +1959,7 @@ PUBLIC int urlUpload(Url *up, RList *files, RHash *forms, cchar *headersFmt, ...
 {
     RName   *field;
     cchar   *name;
-    char    *headers, *path;
+    char    *headers, *id, *path;
     int     next;
     va_list args;
 
@@ -1930,7 +1967,12 @@ PUBLIC int urlUpload(Url *up, RList *files, RHash *forms, cchar *headersFmt, ...
         return R_ERR_BAD_ARGS;
     }
     if (!up->boundary) {
-        up->boundary = sfmt("--BOUNDARY--%lld", rGetTime());
+        //  Uploaded content must not be able to predict the delimiter and start a part of its own (RFC 2046 5.1.1)
+        if ((id = cryptID(32)) == 0) {
+            return urlError(up, "Cannot create upload boundary");
+        }
+        up->boundary = sjoin("--BOUNDARY-", id, NULL);
+        rFree(id);
     }
     va_start(args, headersFmt);
     headers = headersFmt ? sfmtv(headersFmt, args) : 0;
@@ -2683,6 +2725,7 @@ PUBLIC bool urlParseAuthChallenge(Url *up)
             // Parse value (handles both quoted and unquoted, with escape support)
             value = parseDigestValue(&tok);
             if (!value) {
+                clearChallenge(up);
                 rFree(buf);
                 return 0;
             }
@@ -2691,6 +2734,7 @@ PUBLIC bool urlParseAuthChallenge(Url *up)
                 rError("url", "Digest parameter '%s' too long: %d bytes (max %d)", key, (int) slen(value),
                        MAX_DIGEST_PARAM_LEN);
                 rFree(value);
+                clearChallenge(up);
                 rFree(buf);
                 return 0;
             }
@@ -2732,12 +2776,14 @@ PUBLIC bool urlParseAuthChallenge(Url *up)
         // Validate algorithm - only MD5 and SHA-256 are supported per RFC 2617/7616
         if (up->algorithm && !scaselessmatch(up->algorithm, "MD5") && !scaselessmatch(up->algorithm, "SHA-256")) {
             rError("url", "Unsupported digest algorithm: %s (only MD5 and SHA-256 are supported)", up->algorithm);
+            clearChallenge(up);
             rFree(buf);
             return 0;
         }
-        /* Refuse no-qop Digest: without cnonce a hostile server can precompute password guesses. */
+        //  Refuse no-qop Digest: without a cnonce a hostile server can precompute password guesses
         if (!up->qop) {
             rError("url", "Digest challenge without qop refused");
+            clearChallenge(up);
             rFree(buf);
             return 0;
         }
@@ -2759,6 +2805,7 @@ PUBLIC bool urlParseAuthChallenge(Url *up)
         rFree(qopCopy);
         if (!selected) {
             rError("url", "Unsupported digest qop: %s (only 'auth' is supported, not 'auth-int')", up->qop);
+            clearChallenge(up);
             rFree(buf);
             return 0;
         }

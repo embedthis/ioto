@@ -35,6 +35,9 @@ mkdir -p "$MNT/site/protected" "$MNT/site/$GERE"
 echo protected-body > "$MNT/site/protected/secret.txt"
 echo gere-body > "$MNT/site/$GERE/s.txt"
 echo public-body > "$MNT/site/index.html"
+#   The volume keeps its own spelling of the name (NFD on macOS FAT). A route guards only that spelling.
+STORED=$(ls "$MNT/site" | grep -v -e '^protected$' -e '^index.html$')
+STORED_ENC=$(printf '%s' "$STORED" | od -An -v -tx1 | tr -s ' \n' '  ' | sed 's/^ //; s/ $//; s/ /%/g; s/^/%/')
 hdiutil detach "$MNT" >/dev/null 2>&1
 
 cat > "$CONFIG" <<EOF
@@ -53,7 +56,7 @@ cat > "$CONFIG" <<EOF
         },
         routes: [
             { match: '/protected/', role: 'admin', authType: 'digest' },
-            { match: '/${GERE}/', role: 'admin', authType: 'digest' },
+            { match: '/${STORED}/', role: 'admin', authType: 'digest' },
             { },
         ],
         upload: { dir: '$TMP/tmp' },
@@ -88,7 +91,7 @@ B=http://127.0.0.1:${PORT}
 
 #   1. Unauthenticated Unicode case variant of a protected route, on a cold cache
 start
-expect 401 "$B/g%C3%A9r%C3%A9/s.txt"
+expect 401 "$B/${STORED_ENC}/s.txt"
 expect 404 "$B/G%C3%89R%C3%89/s.txt"
 stop
 

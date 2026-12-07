@@ -31,6 +31,7 @@
 /*
     Message frame states
  */
+#define WS_CLOSE_TIMEOUT (10 * TPS)    /* Maximum time to wait for the peer to acknowledge our close */
 #define WS_BEGIN 0
 #define WS_MSG   1
 
@@ -90,10 +91,7 @@
 
 /*
     The largest frame the receive buffer can hold. A whole frame is buffered before it is delivered,
-    and parseMessage adds a null after it so the callback gets a terminated payload, so the frame
-    must leave room for that byte. Accepting a maxFrame above this used to desynchronise the stream:
-    the buffer could not grow for the null, the payload was never fully consumed, and the parser read
-    it as the next frame header.
+    and parseMessage adds a null after it, so the frame must leave room for that byte.
  */
 #define WS_MAX_BUFFERED (ME_R_MAX_BUF - 1)
 
@@ -200,7 +198,7 @@ static void invokeCallback(WebSocket *ws, int event, cchar *buf, size_t len)
  */
 PUBLIC int webSocketRun(WebSocket *ws, WebSocketProc callback, void *arg, RBuf *buf, Ticks timeout)
 {
-    Ticks pingDue, readUntil, now;
+    Ticks pingDue, readUntil, now, lastRx, closeDeadline;
     ssize nbytes;
 
     if (!ws) {
@@ -220,30 +218,36 @@ PUBLIC int webSocketRun(WebSocket *ws, WebSocketProc callback, void *arg, RBuf *
         rAdjustBufStart(buf, (ssize) rGetBufLength(buf));
         webSocketProcess(ws);
     }
-    pingDue = ws->pingPeriod ? rGetTicks() + ws->pingPeriod : 0;
+    lastRx = rGetTicks();
+    pingDue = ws->pingPeriod ? lastRx + ws->pingPeriod : 0;
+    closeDeadline = MAXINT64;
 
     while (ws->state != WS_STATE_CLOSED && rState < R_STOPPING) {
         now = rGetTicks();
+        //  Only received data resets the inactivity timer. The close deadline stays fixed.
+        ws->deadline = timeout > 0 ? lastRx + timeout : MAXINT64;
+        if (ws->closing) {
+            if (closeDeadline == MAXINT64) {
+                closeDeadline = now + (timeout > 0 ? min(timeout, WS_CLOSE_TIMEOUT) : WS_CLOSE_TIMEOUT);
+            }
+            ws->deadline = min(ws->deadline, closeDeadline);
+        }
+        if (now >= ws->deadline) {
+            wsError(ws, 0, "Timeout waiting for WebSocket data");
+            abandonConnection(ws);
+            break;
+        }
         if (pingDue && now >= pingDue) {
             webSocketSendBlock(ws, WS_MSG_PING, NULL, 0);
             pingDue = now + ws->pingPeriod;
         }
-        /*
-            Inactivity bounds reads and writes; the ping deadline only wakes idle reads to send a ping. Zero
-            disables inactivity expiry.
-         */
-        ws->deadline = timeout > 0 ? now + timeout : MAXINT64;
+        //  The ping deadline only wakes idle reads to send a ping
         readUntil = pingDue ? min(ws->deadline, pingDue) : ws->deadline;
 
         if ((nbytes = readSocket(ws, readUntil)) > 0) {
+            lastRx = rGetTicks();
             webSocketProcess(ws);
-        } else if (nbytes == R_ERR_TIMEOUT) {
-            if (rGetTicks() >= ws->deadline) {
-                wsError(ws, 0, "Timeout waiting for WebSocket data");
-                abandonConnection(ws);
-                break;
-            }
-        } else {
+        } else if (nbytes != R_ERR_TIMEOUT) {
             wsError(ws, 0, "Cannot read from socket");
             abandonConnection(ws);
             break;
@@ -253,8 +257,8 @@ PUBLIC int webSocketRun(WebSocket *ws, WebSocketProc callback, void *arg, RBuf *
 }
 
 /*
-    Give up on the peer. The abnormal close is recorded locally as 1006, which is what that code is
-    for, and the peer is told we are going away, which is what may be sent on the wire.
+    Give up on the peer. Record 1006 (abnormal close) locally and send "going away" on the wire,
+    as 1006 may not be sent.
  */
 static void abandonConnection(WebSocket *ws)
 {
@@ -311,6 +315,7 @@ static int parseFrame(WebSocket *ws)
     RBuf   *buf;
     char   *fp;
     size_t len;
+    uint64 wide;
     int    i, fin, mask, lenBytes, opcode;
 
     buf = ws->buf;
@@ -326,9 +331,8 @@ static int parseFrame(WebSocket *ws)
     fin = GET_FIN(*fp);
     opcode = GET_CODE(*fp);
     /*
-        Only continuation, text, binary, close, ping and pong are assigned. The reserved data
-        opcodes 3-7 are refused here with every other header check, so the frame is refused before
-        its payload is buffered rather than after.
+        Only continuation, text, binary, close, ping and pong are assigned. Refuse reserved opcodes
+        before the payload is buffered.
      */
     if (opcode > WS_MSG_PONG || (WS_MSG_BINARY < opcode && opcode < WS_MSG_CONTROL)) {
         return wsError(ws, 0, "Protocol error, bad frame opcode");
@@ -345,8 +349,7 @@ static int parseFrame(WebSocket *ws)
     }
     /*
         Extract the length and mask from the frame. Nothing is committed to the WebSocket until the
-        whole header is present: a header split across two reads is parsed again from the start,
-        and a type committed on the first pass made the second pass refuse it as a stray data frame.
+        whole header is present, as a header split across two reads is parsed again from the start.
      */
     fp++;
     len = GET_LEN(*fp);
@@ -372,23 +375,23 @@ static int parseFrame(WebSocket *ws)
                        "Protocol error, unmasked client frame");
     }
     fp++;
-    while (--lenBytes > 0) {
-        len <<= 8;
-        len += (uchar) * fp++;
+    /*
+        Accumulate the extended length in 64 bits so it is not truncated where size_t is 32 bits.
+        Refusing anything above MAXSSIZE also enforces the RFC 6455 rule that the top bit is zero.
+     */
+    for (wide = len; --lenBytes > 0; ) {
+        wide = (wide << 8) | (uchar) *fp++;
     }
+    if (wide > (uint64) MAXSSIZE) {
+        return wsError(ws, WS_STATUS_MESSAGE_TOO_LARGE, "Protocol error, frame too big");
+    }
+    len = (size_t) wide;
     if (opcode >= WS_MSG_CONTROL && len > WS_MAX_CONTROL) {
         return wsError(ws, 0, "Protocol error, control frame too big");
     }
     /*
-        Bound the frame and the assembled message separately.
-
-        A message may be fragmented across any number of continuation frames, so checking only the
-        frame length bounds nothing: an attacker sends frames each just under the limit and never
-        sets FIN, and the assembled message grows without limit. maxFrame was previously applied
-        only to outgoing writes.
-
-        The check is made here, from the declared length in the frame header, so the data is
-        refused before it is buffered rather than after.
+        Bound the frame and the assembled message separately, as a message may span any number of
+        continuation frames. Check the declared length so the data is refused before it is buffered.
      */
     if (opcode < WS_MSG_CONTROL) {
         if ((size_t) len > ws->maxFrame) {
@@ -455,7 +458,7 @@ static int parseMessage(WebSocket *ws)
     // Fall through
     case WS_MSG_CONT:
         if (ws->closing) {
-            //  Discard data received after our close was sent. Leaving it buffered spun forever.
+            //  Discard data received after our close was sent, otherwise it is reparsed forever
             rAdjustBufStart(buf, (ssize) ws->frameLength);
             ws->frame = WS_BEGIN;
             break;
@@ -464,25 +467,22 @@ static int parseMessage(WebSocket *ws)
             return wsError(ws, WS_STATUS_INVALID_UTF8, "Text packet has invalid UTF8");
         }
         /*
-            Update total message length over all frames. Count this frame, not the buffer - the
-            buffer may hold following pipelined frames, which would over-count the message and
-            refuse a message that is within the limit.
+            Update total message length over all frames. Count this frame, not the buffer, which may
+            hold following pipelined frames.
          */
         if (ws->messageLength > SSIZE_MAX - ws->frameLength) {
             return wsError(ws, 0, "Protocol error, message length too big");
         }
         ws->messageLength += ws->frameLength;
         if (ws->messageLength > ws->maxMessage) {
-            //  Backstop - the header check above should have caught this
+            //  Backstop: the header check above should have caught this
             return wsError(ws, WS_STATUS_MESSAGE_TOO_LARGE, "Protocol error, message too big");
         }
 
         if (ws->callback) {
             event = ws->fin ? WS_EVENT_MESSAGE : WS_EVENT_PARTIAL_MESSAGE;
             if (rGetBufLength(buf) > ws->frameLength) {
-                /*
-                    Copy the full payload, including embedded NULs, and terminate it for callbacks.
-                 */
+                //  Copy the full payload, including embedded NULs, and terminate it for callbacks
                 msg = rAlloc(ws->frameLength + 1);
                 memcpy(msg, buf->start, ws->frameLength);
                 msg[ws->frameLength] = '\0';
@@ -495,12 +495,7 @@ static int parseMessage(WebSocket *ws)
         }
         //  Consume the data from the buffer
         rAdjustBufStart(buf, (ssize) ws->frameLength);
-        /*
-            The next bytes on the wire are always a new frame header, final frame or not. Staying
-            in WS_MSG consumed the following frame's header as if it were more payload, so a
-            fragmented message was mis-parsed and the connection then stalled waiting for payload
-            that never arrived.
-         */
+        //  The next bytes on the wire are always a new frame header, final frame or not
         ws->frame = WS_BEGIN;
         break;
 
@@ -515,9 +510,8 @@ static int parseMessage(WebSocket *ws)
             /*
                 RFC 6455 section 7.4 assigns 1000-1003 and 1007-1011 for the protocol, 3000-3999 to
                 libraries and 4000-4999 to applications. Everything else is unassigned or reserved
-                for local reporting (1004-1006, 1015) and must not appear on the wire. Listing the
-                codes that are allowed rather than the ranges that are not is what closes the hole:
-                the previous set of exclusions left 1017-1199 accepted.
+                for local reporting (1004-1006, 1015) and must not appear on the wire. List the
+                allowed codes rather than excluding ranges.
              */
             ws->closeStatus = (cp[0] << 8) | cp[1];
             if (!((1000 <= ws->closeStatus && ws->closeStatus <= 1003) ||
@@ -528,9 +522,7 @@ static int parseMessage(WebSocket *ws)
             rAdjustBufStart(buf, 2);
             if (ws->frameLength > 2) {
                 rFree(ws->closeReason);
-                /*
-                    Copy only this frame's reason bytes, excluding the status.
-                 */
+                //  Copy only this frame's reason bytes, excluding the status
                 reasonLen = ws->frameLength - 2;
                 ws->closeReason = rAlloc(reasonLen + 1);
                 memcpy(ws->closeReason, buf->start, reasonLen);
@@ -554,9 +546,8 @@ static int parseMessage(WebSocket *ws)
         //  A write failure records the error itself and is reported when this call returns.
         len = ws->frameLength;
         webSocketSendBlock(ws, WS_MSG_PONG, rGetBufStart(buf), len);
-        //  Consume message from the buffer
+        //  Consume message from the buffer. readSocket compacts when it needs the space.
         rAdjustBufStart(buf, (ssize) ws->frameLength);
-        rCompactBuf(buf);
         ws->frame = WS_BEGIN;
         break;
 
@@ -567,15 +558,15 @@ static int parseMessage(WebSocket *ws)
         break;
 
     default:
-        //  Backstop - parseFrame refuses every unassigned opcode
+        //  Backstop: parseFrame refuses every unassigned opcode
         return wsError(ws, 0, "Bad message type %d", ws->opcode);
     }
     if (ws->frame == WS_BEGIN) {
         ws->frameLength = 0;
         /*
             messageLength and type belong to the message, not the frame, so they survive a
-            continuation frame and an interleaved control frame. Resetting them per frame is what
-            let a fragmented message grow past maxMessage.
+            continuation frame and an interleaved control frame. Resetting them per frame would let a
+            fragmented message grow past maxMessage.
          */
         if (ws->opcode < WS_MSG_CONTROL && ws->fin) {
             ws->messageLength = 0;
@@ -780,6 +771,7 @@ PUBLIC ssize webSocketSendClose(WebSocket *ws, int status, cchar *reason)
         //  The payload is the reason text. A terminator on the wire is a stray byte to the peer.
         memcpy(&msg[2], reason, len - 2);
     }
+    msg[len] = '\0';
     invokeCallback(ws, WS_EVENT_CLOSE, msg, len);
     return webSocketSendBlock(ws, WS_MSG_CLOSE, msg, len);
 }
@@ -871,11 +863,8 @@ PUBLIC void webSocketSetLimits(WebSocket *ws, size_t maxFrame, size_t maxMessage
         return;
     }
     /*
-        Zero means no limit, which is what the header has always documented. A zero maxFrame was
-        taken literally by the send loop, where thisWrite became zero, no progress was made and
-        empty continuation frames went out without end. A frame is bounded in any case by what a
-        buffer can hold. A message is delivered a frame at a time and never buffered whole, so
-        no limit there is genuinely no limit.
+        Zero means no limit. A frame is still bounded by what a buffer can hold, and the send loop
+        cannot make progress with a zero maxFrame. A message is never buffered whole.
      */
     if (maxFrame == 0) {
         maxFrame = WS_MAX_BUFFERED;
@@ -951,8 +940,7 @@ static bool validateText(WebSocket *ws)
 {
     /*
         The decoder state carries across the frames of a message, so a codepoint split over a frame
-        boundary validates and an invalid byte is caught in any frame. Validating only the first
-        frame of a message accepted whatever every continuation frame that followed happened to hold.
+        boundary validates and an invalid byte is caught in any frame.
      */
     ws->utfState = validUTF8(ws->utfState, ws->buf->start, ws->frameLength);
     if (ws->utfState == UTF8_REJECT) {

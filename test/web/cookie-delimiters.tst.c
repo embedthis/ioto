@@ -1,12 +1,7 @@
 /*
     cookie-delimiters.tst.c - A Cookie header of nothing but delimiters
 
-    Both cookie parsers tokenise on ';' and then on '='. stok returns NULL and clears its saved
-    position when the whole remaining string is delimiters, and passing that NULL to the next stok
-    makes it resume from a local nothing has assigned - a read through an uninitialised pointer, and
-    a NUL write through it when the residue happens to contain a delimiter. A nine-byte header from
-    an unauthenticated client was enough: on builds with fiber exception blocks the request was
-    dropped with no response, and without them the process faulted.
+    A header of only ';' and '=' makes stok return NULL; the parsers must not pass that to the next stok.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -42,12 +37,12 @@ static void checkCookie(cchar *cookie, cchar *why)
 
 static void testDelimiterOnlyCookies(void)
 {
-    //  The shapes that made stok hand a NULL to the next stok
+    //  Shapes where stok returns NULL
     checkCookie(";", "A single semicolon");
     checkCookie(";;;;", "A run of semicolons");
     checkCookie(";;", "A pair of semicolons");
 
-    //  Neighbours that always produced a token, as controls
+    //  Controls that produce a token
     checkCookie("; ; ;", "Semicolons separated by spaces");
     checkCookie("-web-session-=abc", "A well-formed but unknown session cookie");
     checkCookie("a=1; b=2", "Two well-formed cookies");

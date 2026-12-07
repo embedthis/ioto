@@ -77,12 +77,8 @@ static void createSocket()
 }
 
 /*
-    The configuration surface: setters, predicates and accessors that never open a connection.
-    None of these has a return to check beyond the state it changes, so each is paired with the
-    accessor that reads it back where one exists.
-
-    The TestMe comparison macros expand their arguments twice, so every call with a side effect
-    is bound to a local before it is asserted.
+    Setters, predicates and accessors that never open a connection. Each setter is checked via its accessor.
+    TestMe macros expand their arguments twice, so side-effecting calls are bound to locals first.
  */
 static void socketConfig()
 {
@@ -96,19 +92,13 @@ static void socketConfig()
     sp = rAllocSocket();
     tnotnull(sp);
 
-    /*
-        A freshly allocated socket is neither closed nor connected to anything, but it is not
-        marked closed either - closed is a state the socket enters, not its starting point.
-     */
+    //  A fresh socket is not marked closed
     state = rIsSocketClosed(sp);
     tfalse(state);
     state = rIsSocketConnected(sp);
     ttrue(state);
 
-    /*
-        Linger and no-delay are set before a connection exists. Neither reports failure, so the
-        assertion is that they are safe to call on an unconnected socket.
-     */
+    //  Linger and no-delay must be safe to call on an unconnected socket
     rSetSocketLinger(sp, 5);
     rSetSocketLinger(sp, 0);
     rSetSocketNoDelay(sp, 1);
@@ -116,19 +106,14 @@ static void socketConfig()
     rSetSocketBlocking(sp, 1);
     rSetSocketBlocking(sp, 0);
 
-    /*
-        Shutting down and resetting a socket that was never connected must be no-ops rather
-        than errors.
-     */
+    //  Shutdown and reset of a never-connected socket are no-ops
     rDisconnectSocket(sp);
     rResetSocket(sp);
     teqz(rGetSocketHandle(sp), INVALID_SOCKET);
 
     rDisconnectSocket(NULL);
 
-    /*
-        The wait object does not exist until the socket has a descriptor.
-     */
+    //  The wait object does not exist until the socket has a descriptor
     wait = rGetSocketWait(sp);
     tnull(wait);
     wait = rGetSocketWait(NULL);
@@ -136,17 +121,11 @@ static void socketConfig()
     rSetSocketWaitMask(sp, R_READABLE, 0);
     rSetSocketWaitMask(NULL, R_READABLE, 0);
 
-    /*
-        There is no error until something fails.
-     */
     tmatch(rGetSocketError(sp), "");
 
     rFreeSocket(sp);
 
-    /*
-        rGetSocketAddr reports the local address of a bound socket. A listening socket on the
-        loopback interface is the smallest thing that has one.
-     */
+    //  rGetSocketAddr reports the local address of a bound socket
     listener = openServer(ts, "127.0.0.1");
     tnotnull(listener);
 
@@ -162,9 +141,6 @@ static void socketConfig()
     wait = rGetSocketWait(listener);
     tnotnull(wait);
 
-    /*
-        Bad arguments are rejected before the socket is touched.
-     */
     rc = rGetSocketAddr(NULL, ipbuf, sizeof(ipbuf), &port);
     teqi(rc, R_ERR_BAD_ARGS);
     rc = rGetSocketAddr(listener, NULL, sizeof(ipbuf), &port);
@@ -180,10 +156,7 @@ static void socketConfig()
     rFreeSocket(listener);
     ts->listen = 0;
 
-    /*
-        The custom hook is a process-wide setter. Save and restore it so nothing else in the
-        file sees a hook it did not install.
-     */
+    //  The custom hook is process-wide, so save and restore it
     prior = rGetSocketCustom();
     rSetSocketCustom((RSocketCustom) socketConfig);
     current = rGetSocketCustom();
@@ -198,10 +171,7 @@ static void socketConfig()
 
 
 #if ME_COM_SSL
-/*
-    The TLS configuration surface reachable without a handshake. tls-verify.tst.c drives the
-    handshake itself; these are the settings an application makes before one.
- */
+//  TLS configuration reachable without a handshake
 static void socketTlsConfig()
 {
     RSocket *sp;
@@ -213,9 +183,7 @@ static void socketTlsConfig()
     secure = rIsSocketSecure(sp);
     tfalse(secure);
 
-    /*
-        Asking for TLS marks the socket secure before any connection is attempted.
-     */
+    //  Asking for TLS marks the socket secure before any connection is attempted
     rSetTls(sp);
     secure = rIsSocketSecure(sp);
     ttrue(secure);
@@ -226,29 +194,19 @@ static void socketTlsConfig()
 
     rFreeSocket(sp);
 
-    /*
-        Each TLS setter must be usable as the first TLS call on a socket. The cipher setter
-        dereferenced a TLS object that only the certificate and verify setters allocated, so a
-        listener configured with ciphers before its certificate crashed.
-     */
+    //  Each TLS setter must be usable as the first TLS call on a socket, e.g. ciphers before a certificate
     sp = rAllocSocket();
     rSetSocketCiphers(sp, "TLS_AES_256_GCM_SHA384");
     ttrue(rIsSocketSecure(sp), "Setting ciphers first must allocate the TLS state");
     rFreeSocket(sp);
 
-    /*
-        The process-wide defaults. Restore the verify defaults so later tests in this file, and
-        tls-verify.tst.c in its own process, are unaffected.
-     */
+    //  Process-wide defaults. Restore the verify defaults so later tests are unaffected.
     rSetSocketDefaultCiphers("TLS_AES_256_GCM_SHA384");
     rSetSocketDefaultCiphers(NULL);
     rSetSocketDefaultVerify(0, 0);
     rSetSocketDefaultVerify(1, 1);
 
-    /*
-        The remaining process-wide TLS setters. Each replaces a stored string, so calling one
-        twice must free the first rather than strand it, and a null must clear it.
-     */
+    //  Process-wide TLS setters: a second call must free the first value and null must clear it
     rSetTlsDefaultAlpn("h2");
     rSetTlsDefaultAlpn("http/1.1");
     rSetTlsDefaultAlpn(NULL);
@@ -256,11 +214,7 @@ static void socketTlsConfig()
     rSetTlsDefaultCerts(".certs/ca.crt", ".certs/test.key", ".certs/test.crt", NULL);
     rSetTlsDefaultCerts(NULL, NULL, NULL, NULL);
 
-    /*
-        A certificate that is not a certificate. Loading is deferred to rConfigTls, which runs on
-        connect, so this is where the parse failure surfaces - as an error, not a crash, and not
-        as a connection.
-     */
+    //  An invalid certificate is loaded on connect, so the connect must fail cleanly
     sp = rAllocSocket();
     rSetTls(sp);
     rSetSocketCerts(sp, NULL, ".test/bad.key", ".test/bad.crt", NULL);
@@ -291,10 +245,8 @@ static void socketTlsConfig()
 
 
 /*
-    The socket module's debug trace. It is guarded by rEmitLog("debug", "socket") and prints the
-    bound address of each socket, so enabling debug for the socket source must reach it - and
-    the arguments to that guard must name the same (type, source) pair as the rDebug inside it.
-    They were reversed, which meant the natural way to ask for this diagnostic never produced it.
+    The socket debug trace is guarded by rEmitLog("debug", "socket"), so enabling debug for the
+    socket source must emit each socket's bound address.
  */
 static int traceCount;
 
@@ -315,9 +267,7 @@ static void socketTracing()
     rSetLogFilter("debug", "socket", 1);
     traceCount = 0;
 
-    /*
-        A listener and a client each announce the address they bound to.
-     */
+    //  A listener and a client each announce the address they bound to
     sp = rAllocSocket();
     tnotnull(sp);
     for (port = 9455; port < 9500; port++) {
@@ -337,38 +287,29 @@ static void socketTracing()
 }
 
 
-/*
-    The connect failure paths. Each must report rather than hang, and must leave the socket in a
-    state the caller can free.
- */
+//  Connect failures must report rather than hang and leave the socket freeable
 static void connectFailures()
 {
     RSocket *sp;
     int     rc;
 
-    /*
-        A port nothing is listening on. Refused is immediate on the loopback interface, so this
-        does not depend on a timeout.
-     */
+    //  A port nothing is listening on. Refused is immediate on loopback.
     sp = rAllocSocket();
     tnotnull(sp);
     rc = rConnectSocket(sp, "127.0.0.1", 9, rGetTicks() + 2 * TPS);
     ttrue(rc < 0);
-    ttrue(slen(rGetSocketError(sp)) > 0);
+    //  The error names why the attempt failed, not only that it did
+    ttrue(scontains(rGetSocketError(sp), "127.0.0.1:9, "));
     rFreeSocket(sp);
 
-    /*
-        A deadline that has already passed.
-     */
+    //  A deadline that has already passed
     sp = rAllocSocket();
     rc = rConnectSocket(sp, "127.0.0.1", 9, rGetTicks() - 1);
     ttrue(rc < 0);
+    ttrue(scontains(rGetSocketError(sp), "127.0.0.1:9, "));
     rFreeSocket(sp);
 
-    /*
-        An address that cannot be parsed or resolved. ".invalid" is reserved by RFC 6761 and
-        never resolves, so this costs one negative lookup rather than a real query.
-     */
+    //  An unresolvable address. ".invalid" is reserved by RFC 6761 and never resolves.
     sp = rAllocSocket();
     rc = rConnectSocket(sp, "no-such-host.invalid", 80, rGetTicks() + 2 * TPS);
     ttrue(rc < 0);
@@ -376,9 +317,7 @@ static void connectFailures()
 }
 
 
-/*
-    Binding failures. A port already in use and an address that is not local to this host.
- */
+//  Binding failures: a port already in use and an address not local to this host
 static void listenFailures()
 {
     RSocket *first, *second;
@@ -393,18 +332,13 @@ static void listenFailures()
     }
     ttrue(port < 9550);
 
-    /*
-        The same address and port again.
-     */
     second = rAllocSocket();
     rc = rListenSocket(second, "127.0.0.1", port, (RSocketProc) acceptFn, NULL);
     ttrue(rc < 0);
     ttrue(slen(rGetSocketError(second)) > 0);
     rFreeSocket(second);
 
-    /*
-        An address that is not one of this host's.
-     */
+    //  An address that is not one of this host's
     second = rAllocSocket();
     rc = rListenSocket(second, "192.0.2.1", 9551, (RSocketProc) acceptFn, NULL);
     ttrue(rc < 0);
@@ -414,17 +348,11 @@ static void listenFailures()
 }
 
 
-/*
-    The synchronous read and write entry points. They are the blocking-socket API an embedder
-    uses outside a fiber, so they must move the same bytes as the fiber-aware pair.
- */
+//  The synchronous read and write entry points must move the same bytes as the fiber-aware pair
 static RSocket *syncListen;
 static int     syncRead;
 
-/*
-    A minimal accept handler. The file's shared acceptFn needs ts->buf and ts->fiber, which only
-    clientServer sets up, so this case brings its own.
- */
+//  Minimal accept handler. The shared acceptFn needs state only clientServer sets up.
 static void syncAcceptFn(void *arg, RSocket *sp)
 {
     char  buf[64];
@@ -466,9 +394,6 @@ static void syncReadWrite()
     nbytes = rWriteSocketSync(sp, "sync-hello", 10);
     teqz(nbytes, 10);
 
-    /*
-        Bad arguments are refused rather than passed to the system call.
-     */
     nbytes = rWriteSocketSync(NULL, "x", 1);
     teqz(nbytes, R_ERR_BAD_ARGS);
     nbytes = rReadSocketSync(NULL, buf, sizeof(buf));
@@ -476,26 +401,18 @@ static void syncReadWrite()
     nbytes = rReadSocketSync(sp, NULL, sizeof(buf));
     teqz(nbytes, R_ERR_BAD_ARGS);
 
-    /*
-        Reading a socket with nothing pending returns zero rather than blocking, because the
-        socket is non-blocking underneath.
-     */
+    //  Reading with nothing pending returns zero rather than blocking
     nbytes = rReadSocketSync(sp, buf, sizeof(buf));
     ttrue(nbytes >= 0);
 
-    /*
-        After close, reads report end of file rather than reading a closed descriptor.
-     */
+    //  After close, reads report end of file
     rCloseSocket(sp);
     nbytes = rReadSocketSync(sp, buf, sizeof(buf));
     teqz(nbytes, R_ERR_CANT_READ);
 
     rFreeSocket(sp);
 
-    /*
-        Let the server fiber finish before the listener goes away, then confirm the bytes the
-        synchronous write sent were the bytes the server read.
-     */
+    //  Let the server fiber finish before the listener goes away, then compare what it read
     rSleep(50);
     teqi(syncRead, 10);
 
@@ -504,9 +421,8 @@ static void syncReadWrite()
 }
 
 /*
-    rGetSocketPeer reports the far end of a connection: on the accepted socket, the client's
-    address and the ephemeral port the client bound. rGetSocketAddr on the same socket is the
-    listening address.
+    rGetSocketPeer on the accepted socket reports the client's address and ephemeral port.
+    rGetSocketAddr on the same socket is the listening address.
  */
 static char peerIp[128];
 static int  peerPort;
@@ -764,11 +680,7 @@ static void sendFile()
     nbytes = rSendFile(sfClient, fd, 0, (size_t) slen(data), ts->deadline);
     teqz(nbytes, slen(data));
     if (nbytes != (ssize) slen(data)) {
-        /*
-            Nothing was sent, so the server fiber will never be resumed and the rYieldFiber below
-            would block until the harness timeout - leaving the temp file behind, which then breaks
-            file.tst.c's directory count several runs later. Fail promptly and clean up.
-         */
+        //  Nothing was sent so the server fiber will never resume. Fail promptly and remove the temp file.
         goto done;
     }
 
@@ -845,11 +757,7 @@ static void testSocketLimit(void)
     teqi(rGetSocketLimit(), originalLimit);
 }
 
-/*
-    A listener that accepts and then does nothing. It exists so a client can be left waiting on a
-    connection that will never produce a byte, which is the only way to reach the timeout returns
-    in rReadSocket and rWriteSocket.
- */
+//  A listener that accepts and does nothing, so client reads and writes reach their timeouts
 static RSocket *idleListen;
 
 static void idleAcceptFn(void *arg, RSocket *sp)
@@ -858,11 +766,7 @@ static void idleAcceptFn(void *arg, RSocket *sp)
     rFreeSocket(sp);
 }
 
-/*
-    Error and boundary paths through the socket primitives. Each of these was at zero coverage:
-    the suite connected, read, wrote and closed on the happy path and never asked what happens
-    when an argument is wrong, a deadline expires, or the descriptor is already gone.
- */
+//  Error paths: bad arguments, expired deadlines and closed descriptors
 static void socketErrorPaths(void)
 {
     RSocket *sp;
@@ -879,11 +783,7 @@ static void socketErrorPaths(void)
     tcontains(rGetSocketError(sp), "Host address required");
     rFreeSocket(sp);
 
-    /*
-        "localhost" resolves to both 127.0.0.1 and ::1 on a dual-stack host, so a closed port
-        there drives the second pass of the address loop and the descriptor and wait handle
-        released between attempts.
-     */
+    //  On a dual-stack host "localhost" has two addresses, so a closed port exercises the retry loop
     sp = rAllocSocket();
     rc = rConnectSocket(sp, "localhost", 9, rGetTicks() + 2 * TPS);
     ttrue(rc < 0);
@@ -958,9 +858,8 @@ static void socketErrorPaths(void)
 
 #if !ME_WIN_LIKE
 /*
-    Test R_WAIT_MAIN_FIBER flag - verify handler runs on main fiber. Only the main-fiber test needs
-    this guard: Windows pipes do not work with socket wait handlers. The socket error paths above
-    are ordinary socket calls and build everywhere.
+    Verify an R_WAIT_MAIN_FIBER handler runs on the main fiber.
+    Windows pipes do not work with socket wait handlers.
  */
 static RWait  *mainFiberWait;
 static RFiber *mainFiberTest;

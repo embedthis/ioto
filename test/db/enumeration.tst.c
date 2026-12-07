@@ -185,6 +185,13 @@ static void testEnumUpdates()
     value = dbField(item, "role");
     tmatch(value, "guest");
 
+    //  A value outside the enum is rejected and the item is unchanged
+    item = dbSetField(db, "User", "role", "emperor", DB_PROPS("id", id), NULL);
+    tnull(item);
+    tnotnull(dbGetError(db));
+    item = dbGet(db, "User", DB_PROPS("id", id), NULL);
+    tmatch(dbField(item, "role"), "guest");
+
     rFree(id);
     dbClose(db);
 }

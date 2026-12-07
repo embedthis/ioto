@@ -1,9 +1,7 @@
 /**
     fiber-bench.c - Fiber allocation/free benchmark
 
-    Not a test - it makes no assertions and has no pass or fail. It was named *.tst.c and
-    carried "Skip: manual" so the harness would leave it alone, which meant it was never built
-    either. Build and run it with "make bench" from the top level.
+    Not a test: it makes no assertions. Build and run it with "make bench" from the top level.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

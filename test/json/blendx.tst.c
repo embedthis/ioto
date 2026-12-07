@@ -143,8 +143,8 @@ static void jsonBlendNullTest()
 }
 
 /*
-    A container in an object position with no key used to parse into a nameless
-    property, which jsonBlend then dereferenced under JSON_COMBINE.
+    A container in an object position with no key is a parse error, never a nameless property for
+    jsonBlend to dereference under JSON_COMBINE.
  */
 static void jsonBlendNullNameTest()
 {

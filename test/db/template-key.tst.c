@@ -1,5 +1,5 @@
 /*
-    template-key.tst.c - Regression tests for issue 10003
+    template-key.tst.c - Supplied tokens cannot turn sort key templates into prefix searches
  */
 
 #include "testme.h"

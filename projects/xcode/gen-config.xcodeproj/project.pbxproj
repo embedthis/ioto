@@ -213,6 +213,9 @@
 				CONFIGURATION_BUILD_DIR = ../../build/bin;
 				GCC_DYNAMIC_NO_PIC = NO;
 				INSTALL_PATH = /usr/local/bin;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				PRODUCT_NAME = "gen-config";
 			};
 			name = release;
@@ -225,6 +228,9 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				GCC_DYNAMIC_NO_PIC = NO;
 				INSTALL_PATH = /usr/local/bin;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				PRODUCT_NAME = "gen-config";
 			};
 			name = debug;
@@ -237,7 +243,7 @@
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_OPTIMIZATION_LEVEL = 3;
 				GCC_PREPROCESSOR_DEFINITIONS = (
-					"ME_VERSION=\\\"3.3.0\\\"",
+					"ME_VERSION=\\\"3.2.0\\\"",
 					"ME_COM_SSL=1",
 					"ME_COM_OPENSSL=1",
 					"ME_COM_MBEDTLS=0",
@@ -248,6 +254,9 @@
 				GCC_SYMBOLS_PRIVATE_EXTERN = NO;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				LIBRARY_SEARCH_PATHS = (
 					../../build/bin,
 					/opt/homebrew/lib,
@@ -263,6 +272,7 @@
 					"-Wformat",
 					"-Wformat-security",
 					"-Wsign-compare",
+					"$(IOTO_AUTO_VAR_INIT)",
 				);
 				OTHER_LDFLAGS = (
 					"-lssl",
@@ -294,7 +304,7 @@
 				GCC_ENABLE_FIX_AND_CONTINUE = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				GCC_PREPROCESSOR_DEFINITIONS = (
-					"ME_VERSION=\\\"3.3.0\\\"",
+					"ME_VERSION=\\\"3.2.0\\\"",
 					"ME_COM_SSL=1",
 					"ME_COM_OPENSSL=1",
 					"ME_COM_MBEDTLS=0",
@@ -306,6 +316,9 @@
 				GCC_SYMBOLS_PRIVATE_EXTERN = NO;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				LIBRARY_SEARCH_PATHS = (
 					../../build/bin,
 					/opt/homebrew/lib,
@@ -321,6 +334,7 @@
 					"-Wformat",
 					"-Wformat-security",
 					"-Wsign-compare",
+					"$(IOTO_AUTO_VAR_INIT)",
 				);
 				OTHER_LDFLAGS = (
 					"-lssl",

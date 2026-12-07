@@ -294,8 +294,7 @@ static void testOriginValidation(void)
                            "Origin: %s\r\n", HTTPS));
     teq(status, 403);
 
-    // An absent Origin is not a browser request, so it is allowed - a non-browser client can
-    // send any Origin it likes, so refusing this would cost compatibility and buy nothing.
+    // An absent Origin is not a browser request, so it is allowed
     urlClose(up);
     status = urlFetch(up, "GET", SFMT(url, "%s/ws/", HTTP), NULL, 0,
                       "Upgrade: websocket\r\n"

@@ -1,12 +1,8 @@
 /*
     ioto.json5 - Agent configuration for the scenario groups (test/soak, test/stress)
 
-    agent-prep.sh copies this into <group>/state/config. The agent runs with the group directory
-    as its home, so every relative path below is relative to test/soak or test/stress.
-
-    Only the local services run. Nothing here reaches a cloud, a broker or a builder: the groups
-    measure the process that database, web server and url client assemble, and a network
-    dependency would make the figures depend on the network.
+    Paths are relative to the group directory. Only local services run, so figures do not depend on the
+    network.
  */
 {
     version: '1.0.0',

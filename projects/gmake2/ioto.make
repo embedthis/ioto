@@ -26,6 +26,8 @@ ALL_RESFLAGS += $(RESFLAGS) $(DEFINES) $(INCLUDES)
 LIBS +=
 LDDEPS +=
 LINKCMD = $(AR) -rcs "$@" $(OBJECTS)
+IOTO_AUTO_VAR_INIT = $(eval IOTO_AUTO_VAR_INIT := $$(shell $$(CC) -Werror -ftrivial-auto-var-init=zero -E -x c /dev/null >/dev/null 2>&1 && echo -ftrivial-auto-var-init=zero))$(IOTO_AUTO_VAR_INIT)
+
 define PREBUILDCMDS
 endef
 define PRELINKCMDS
@@ -45,10 +47,10 @@ ifeq ($(origin AR), default)
 endif
 RESCOMP = windres
 OBJDIR = ../../build/obj/ioto-macosx-debug
-DEFINES += -DME_VERSION=\"3.3.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/opt/homebrew\" -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=1
+DEFINES += -DME_VERSION=\"3.2.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/opt/homebrew\" -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=1
 INCLUDES += -I../../include -I/opt/homebrew/include
-ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -std=gnu11 -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare
-ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare
+ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -std=gnu11 -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare $(IOTO_AUTO_VAR_INIT)
+ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare $(IOTO_AUTO_VAR_INIT)
 ALL_LDFLAGS += $(LDFLAGS) -g -Wl,-no_warn_duplicate_libraries -Wl,-rpath,@executable_path/ -Wl,-rpath,@loader_path/
 
 else ifeq ($(config),debug_linux)
@@ -63,10 +65,10 @@ ifeq ($(origin AR), default)
 endif
 RESCOMP = windres
 OBJDIR = ../../build/obj/ioto-linux-debug
-DEFINES += -DME_VERSION=\"3.3.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=1
+DEFINES += -DME_VERSION=\"3.2.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=1
 INCLUDES += -I../../include -I/usr/include
-ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE
-ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE
+ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT)
+ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT)
 ALL_LDFLAGS += $(LDFLAGS) -g -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack -Wl,--as-needed -Wl,--no-copy-dt-needed-entries
 
 else ifeq ($(config),debug_freebsd)
@@ -81,10 +83,10 @@ ifeq ($(origin AR), default)
 endif
 RESCOMP = windres
 OBJDIR = ../../build/obj/ioto-freebsd-debug
-DEFINES += -DME_VERSION=\"3.3.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=1
+DEFINES += -DME_VERSION=\"3.2.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=1
 INCLUDES += -I../../include -I/usr/include
-ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE
-ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE
+ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT)
+ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O0 -g -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT)
 ALL_LDFLAGS += $(LDFLAGS) -g -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack
 
 else ifeq ($(config),release_macosx)
@@ -99,10 +101,10 @@ ifeq ($(origin AR), default)
 endif
 RESCOMP = windres
 OBJDIR = ../../build/obj/ioto-macosx-release
-DEFINES += -DME_VERSION=\"3.3.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/opt/homebrew\" -DME_DEBUG=0
+DEFINES += -DME_VERSION=\"3.2.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/opt/homebrew\" -DME_DEBUG=0
 INCLUDES += -I../../include -I/opt/homebrew/include
-ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -std=gnu11 -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare
-ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare
+ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -std=gnu11 -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare $(IOTO_AUTO_VAR_INIT)
+ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -Wsign-conversion -Wshorten-64-to-32 -Wall -Wno-unknown-warning-option -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare $(IOTO_AUTO_VAR_INIT)
 ALL_LDFLAGS += $(LDFLAGS) -Wl,-no_warn_duplicate_libraries -Wl,-rpath,@executable_path/ -Wl,-rpath,@loader_path/ -Wl,-x
 
 else ifeq ($(config),release_linux)
@@ -117,10 +119,10 @@ ifeq ($(origin AR), default)
 endif
 RESCOMP = windres
 OBJDIR = ../../build/obj/ioto-linux-release
-DEFINES += -DME_VERSION=\"3.3.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=0
+DEFINES += -DME_VERSION=\"3.2.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=0
 INCLUDES += -I../../include -I/usr/include
-ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
-ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
+ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
+ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
 ALL_LDFLAGS += $(LDFLAGS) -s -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack -Wl,--as-needed -Wl,--no-copy-dt-needed-entries
 
 else ifeq ($(config),release_freebsd)
@@ -135,10 +137,10 @@ ifeq ($(origin AR), default)
 endif
 RESCOMP = windres
 OBJDIR = ../../build/obj/ioto-freebsd-release
-DEFINES += -DME_VERSION=\"3.3.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=0
+DEFINES += -DME_VERSION=\"3.2.0\" -DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 -DME_COM_MBEDTLS_PATH=\"/usr\" -DME_COM_OPENSSL_PATH=\"/usr\" -DME_DEBUG=0
 INCLUDES += -I../../include -I/usr/include
-ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
-ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
+ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -std=gnu11 -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
+ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -O2 -Wall -Wextra -Wsign-conversion -Wall -fstack-protector-strong -Wformat -Wformat-security -Wsign-compare -fPIE -fstack-clash-protection $(IOTO_AUTO_VAR_INIT) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
 ALL_LDFLAGS += $(LDFLAGS) -s -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack
 
 endif

@@ -1,9 +1,7 @@
 {
     /*
-        The auth group. The agent's built-in login (webLoginUser in src/webserver.c) and its watch on
-        the User table, against the assembled agent on its own ports, started the same way as
-        test/soak. The fixture configuration is test/utils/agent; TM_MAX_FAILURES below sets its
-        failure limit to 5 in 2 seconds so the limit can be reached and recovered from within a run.
+        The agent's built-in login and its watch on the User table, against the assembled agent on its own ports.
+        TM_MAX_FAILURES sets a limit of 5 failures in 2 seconds so it can be reached and recovered within a run.
      */
     inherit: ['compiler', 'environment'],
     environment: {

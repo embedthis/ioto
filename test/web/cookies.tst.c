@@ -1,9 +1,7 @@
 /*
     cookies.tst.c - Unit tests for request cookie parsing and response cookie generation
 
-    webGetCookie and webParseCookie read the request Cookie header; webSetCookie emits a
-    Set-Cookie response header and enforces the RFC 6265 name and value character sets.
-    These run against a WebHost without an HTTP round trip.
+    Runs against a WebHost without an HTTP round trip.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -178,7 +176,7 @@ static void testSetCookieOverride(WebHost *host)
     Web   *web;
     cchar *header;
 
-    //  Override with no flags clears HttpOnly and Secure and forces SameSite=Lax
+    //  Override with no flags clears HttpOnly and Secure and keeps the configured SameSite (Lax)
     web = allocTestWeb(host, NULL);
     teqi(webSetCookie(web, "c", "v", "/", 0, WEB_COOKIE_OVERRIDE), 0);
     header = getSetCookie(web);
@@ -196,6 +194,38 @@ static void testSetCookieOverride(WebHost *host)
     tcontains(header, "Secure");
     tcontains(header, "SameSite=");
     freeTestWeb(web);
+
+    //  An override never weakens a stricter configured SameSite
+    host->sameSite = "Strict";
+    web = allocTestWeb(host, NULL);
+    teqi(webSetCookie(web, "c", "v", "/", 0, WEB_COOKIE_OVERRIDE), 0);
+    tcontains(getSetCookie(web), "SameSite=Strict");
+    freeTestWeb(web);
+    host->sameSite = "Lax";
+}
+
+/*
+    web.sessions.secure: "always" marks cookies Secure on a cleartext socket (TLS terminated by a
+    proxy), "never" omits it, "auto" follows the socket.
+ */
+static void testSetCookieSecure(WebHost *host)
+{
+    Web *web;
+    int prior;
+
+    prior = host->secureCookie;
+    host->secureCookie = 1;
+    web = allocTestWeb(host, NULL);
+    teqi(webSetCookie(web, "c", "v", "/", 0, 0), 0);
+    tcontains(getSetCookie(web), "Secure");
+    freeTestWeb(web);
+
+    host->secureCookie = 0;
+    web = allocTestWeb(host, NULL);
+    teqi(webSetCookie(web, "c", "v", "/", 0, 0), 0);
+    tfalse(scontains(getSetCookie(web), "Secure"));
+    freeTestWeb(web);
+    host->secureCookie = prior;
 }
 
 /*
@@ -259,6 +289,7 @@ static void fiberMain(void *arg)
         testParseCookie(host);
         testSetCookie(host);
         testSetCookieOverride(host);
+        testSetCookieSecure(host);
         testSetCookieValidation(host);
         webFreeHost(host);
     }

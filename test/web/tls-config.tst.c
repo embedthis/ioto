@@ -61,9 +61,7 @@ static void testClientCertificateVerification(void)
 }
 
 /*
-    Omitting "issuer" must inherit the runtime default, which verifies. It used to be read as a
-    plain boolean, so an absent key became an explicit "do not verify the chain" and any
-    self-signed certificate passed the only mutual-TLS gate the module has.
+    Omitting "issuer" must inherit the runtime default, which verifies the chain.
  */
 static void testIssuerDefaultsToVerifying(void)
 {

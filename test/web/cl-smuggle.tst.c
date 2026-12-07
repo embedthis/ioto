@@ -1,10 +1,8 @@
 /*
-    cl-smuggle.tst.c - Content-Length hardening (web issue 14)
+    cl-smuggle.tst.c - Content-Length hardening
 
-    RFC 9112 6.3 defines Content-Length as digits only, and a request with two differing values
-    must be refused. A lenient parser that accepts "5, 10", "5abc", "+5" or a differing duplicate
-    can be framed differently by a front-end than by this server, which is the request-smuggling
-    primitive. These run over a raw socket because a client library cannot express them.
+    RFC 9112 6.3 defines Content-Length as digits only. "5, 10", "5abc", "+5" and differing
+    duplicates must be refused, or a front-end may frame the request differently.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

@@ -91,9 +91,7 @@ static void makeArgs()
     tnull(argv[3]);
     rFree(argv);
 
-    /*
-        A single word, and runs of whitespace between words.
-     */
+    //  A single word, and runs of whitespace between words.
     argv = NULL;
     argc = rMakeArgs("solo", &argv, 0);
     teqz(argc, 1);
@@ -107,9 +105,7 @@ static void makeArgs()
     tmatch(argv[1], "b");
     rFree(argv);
 
-    /*
-        Quoted arguments keep their spaces and lose their quotes.
-     */
+    //  Quoted arguments keep their spaces and lose their quotes.
     argv = NULL;
     argc = rMakeArgs("cmd \"arg with spaces\" last", &argv, 0);
     teqz(argc, 3);
@@ -124,9 +120,7 @@ static void makeArgs()
     tmatch(argv[1], "single quoted");
     rFree(argv);
 
-    /*
-        argsOnly reserves argv[0] for the caller to fill in with the program name.
-     */
+    //  argsOnly reserves argv[0] for the caller to fill in with the program name.
     argv = NULL;
     argc = rMakeArgs("one two", &argv, 1);
     teqz(argc, 3);
@@ -135,9 +129,7 @@ static void makeArgs()
     tmatch(argv[2], "two");
     rFree(argv);
 
-    /*
-        Nothing to parse is an error, not an empty vector.
-     */
+    //  Nothing to parse is an error, not an empty vector.
     argv = NULL;
     argc = rMakeArgs("", &argv, 0);
     teqz(argc, R_ERR_BAD_ARGS);
@@ -164,31 +156,23 @@ static void runErrors()
     teqi(status, R_ERR_BAD_ARGS);
 
 #if !ME_WIN_LIKE && !VXWORKS
-    /*
-        A command that exits non-zero returns its exit status, and the output is not returned.
-     */
+    //  A command that exits non-zero returns its exit status, and the output is not returned.
     result = NULL;
     status = rRun("sh -c \"exit 3\"", &result);
     teqi(status, 3);
     tnull(result);
 
-    /*
-        A command that does not exist fails in the child, which exits 127.
-     */
+    //  A command that does not exist fails in the child, which exits 127.
     result = NULL;
     status = rRun("no-such-command-here", &result);
     teqi(status, 127);
     tnull(result);
 
-    /*
-        Output is optional: a caller that only wants the status passes null.
-     */
+    //  Output is optional: a caller that only wants the status passes null.
     status = rRun("echo discarded", NULL);
     teqi(status, 0);
 
-    /*
-        Output larger than one buffer forces the read loop to grow.
-     */
+    //  Output larger than one buffer forces the read loop to grow.
     result = NULL;
     status = rRun("sh -c \"head -c 200000 /dev/zero | tr '\\\\0' 'x'\"", &result);
     teqi(status, 0);

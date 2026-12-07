@@ -211,9 +211,7 @@ static void setNode(Json *json, int nid, int type, cchar *name, int allocatedNam
     node = &json->nodes[nid];
     node->type = (uint) type;
 
-    /*
-        Clone the new name and value before freeing the old, as the caller may pass a pointer into the old one.
-     */
+    // Clone the new name and value before freeing the old, as the caller may pass a pointer into the old one.
     if (name != node->name && !smatch(name, node->name)) {
         copy = (name && allocatedName) ? sclone(name) : (char*) name;
         if (node->allocatedName) {
@@ -621,11 +619,7 @@ static char *parsePrimitive(Json *json)
 
         default:
             if (*next == '+') {
-                /*
-                    A plus belongs to a primitive only as an exponent sign, so that
-                    "1e+5" tokenizes as one number. A leading plus does not, and stays
-                    a parse error as before.
-                 */
+                //  A plus belongs to a primitive only as an exponent sign, so "1e+5" is one token
                 if (next > start && (next[-1] == 'e' || next[-1] == 'E')) {
                     break;
                 }
@@ -735,6 +729,10 @@ static int parseUnicode(Json *json, char **nextp, char *op)
         cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
     } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
         jerror(json, "Invalid unicode surrogate");
+        return -1;
+    } else if (cp == 0) {
+        //  Values are C strings: a decoded NUL would silently truncate the value
+        jerror(json, "Invalid unicode NUL");
         return -1;
     }
     *nextp = next - 1;
@@ -903,13 +901,12 @@ PUBLIC int jsonParseText(Json *json, char *text, int flags)
             if (flags & JSON_EXPECT_COMMA) {
                 return jerror(json, "Invalid brace/bracket");
             }
-            /*
-                A container in an object position needs a key, exactly as a scalar does.
-                Without this, "{{}}" parsed into an object holding a nameless child, which
-                serialized as the invalid "{null:{}}" and crashed jsonBlend.
-             */
+            //  A container in an object position needs a key, as a scalar does
             if (!name && parent >= 0 && json->nodes[parent].type == JSON_OBJECT) {
                 return jerror(json, "Missing property name");
+            }
+            if (parent < 0 && json->count > 0) {
+                return jerror(json, "Unexpected value after the top-level value");
             }
             flags &= ~JSON_PARSE_FLAGS;
             type = (c == '{' ? JSON_OBJECT : JSON_ARRAY);
@@ -995,11 +992,9 @@ PUBLIC int jsonParseText(Json *json, char *text, int flags)
 
         case '/':
             /*
-                Terminate any pending primitive token, exactly as white space does.
-                parsePrimitive returns at this '/' without writing a null, and unlike a
-                brace, bracket, colon or comma nothing overwrites it later, so without
-                this the token's value ran on into the comment text. The '/' itself is
-                consumed either way: parseComment and parseRegExp both start after it.
+                Terminate any pending primitive token, as white space does. Nothing else overwrites this '/'
+                with a null, so the token would run on into the comment. parseComment and parseRegExp both
+                start after the '/'.
              */
             *json->next++ = 0;
             if (json->next < json->end && (*json->next == '*' || *json->next == '/')) {
@@ -1145,9 +1140,7 @@ static int sleuthValueType(cchar *value, size_t len, int flags)
     if (!value) {
         return JSON_PRIMITIVE;
     }
-    /*
-        The length must match exactly, otherwise a keyword prefix such as "nul" would match.
-     */
+    // The length must match exactly, otherwise a keyword prefix such as "nul" would match.
     c = (uchar) value[0];
     if ((c == 't' && len == 4 && sncmp(value, "true", len) == 0) ||
         (c == 'f' && len == 5 && sncmp(value, "false", len) == 0) ||
@@ -1212,11 +1205,7 @@ static char *getNextTerm(char *str, char **rest, int *type)
     end = strpbrk(start, seps);
     if (end != 0) {
         if (*end == '[') {
-            /*
-                A quoted term inside brackets is a property name, not an index, so the
-                container it selects from is an object. Without this "a['q']" typed the
-                container as an array and the write path built one, losing the name.
-             */
+            //  A quoted term inside brackets is a property name, so the container is an object
             *type = (end[1] == '"' || end[1] == '\'') ? JSON_OBJECT : JSON_ARRAY;
             *end++ = '\0';
         } else if (*end == '.') {
@@ -1224,9 +1213,7 @@ static char *getNextTerm(char *str, char **rest, int *type)
             *end++ = '\0';
         } else {
             //  Strip off matching quotes
-            //  end > start + 1 so the opening and closing quotes are distinct
-            //  characters. A lone quote before "]" matched itself and left an
-            //  empty term, which set and get then resolved differently.
+            //  end > start + 1 so a lone quote before "]" cannot serve as both quotes
             if ((*start == '"' || *start == '\'') && end > start + 1 && end[-1] == *start) {
                 start++;
                 end[-1] = '\0';
@@ -1234,12 +1221,7 @@ static char *getNextTerm(char *str, char **rest, int *type)
             *end++ = '\0';
             *type = JSON_OBJECT;
         }
-        /*
-            A remainder of nothing but separators is not another term. Only the
-            bracket-close branch used to normalize this, so a trailing "." or "["
-            left a non-null rest and the caller believed another term followed --
-            which made jsonSet create an empty container instead of setting a value.
-         */
+        //  A remainder of nothing but separators is not another term, so jsonSet sets a value, not a container
         end += strspn(end, seps);
         if (*end == '\0') {
             end = 0;
@@ -1309,9 +1291,7 @@ static int jquerySetTerm(Json *json, int nid, cchar *property, cchar *rest, int 
     int   cid, count, id, ntype;
 
     id = findProperty(json, nid, property);
-    /*
-        Array lookup by value is read-only: changing the value would invalidate the lookup key.
-     */
+    // Array lookup by value is read-only: changing the value would invalidate the lookup key.
     if (nid < json->count && json->nodes[nid].type == JSON_ARRAY && !smatch(property, "$") &&
         !isdigit((uchar) * property)) {
         return R_ERR_CANT_CREATE;
@@ -1321,25 +1301,17 @@ static int jquerySetTerm(Json *json, int nid, cchar *property, cchar *rest, int 
         if (nid >= json->count) {
             allocNode(json, JSON_OBJECT, 0, 0);
         }
-        /*
-            findProperty cannot resolve empty names.
-         */
+        // findProperty cannot resolve empty names.
         if (*property == '\0') {
             return R_ERR_CANT_FIND;
         }
-        /*
-            Convert scalars to objects so findProperty can reach the new child.
-         */
+        // Convert scalars to objects so findProperty can reach the new child.
         if (!(json->nodes[nid].type & (JSON_OBJECT | JSON_ARRAY))) {
             setNode(json, nid, JSON_OBJECT, json->nodes[nid].name, 1, 0, 0);
         }
-        /*
-            Fill missing array entries with nulls to preserve the requested index.
-         */
+        // Fill missing array entries with nulls to preserve the requested index.
         if (json->nodes[nid].type == JSON_ARRAY && isdigit((uchar) * property)) {
-            /*
-                Reject indexes beyond the node limit.
-             */
+            // Reject indexes beyond the node limit.
             index = stoi(property);
             if (index < 0 || index >= ME_JSON_MAX_NODES) {
                 return R_ERR_CANT_CREATE;
@@ -1347,9 +1319,7 @@ static int jquerySetTerm(Json *json, int nid, cchar *property, cchar *rest, int 
             for (count = 0, cid = nid + 1; cid < json->nodes[nid].last; cid = json->nodes[cid].last) {
                 count++;
             }
-            /*
-                Insert the gap in one operation to avoid quadratic work and partial updates.
-             */
+            // Insert the gap in one operation to avoid quadratic work and partial updates.
             if (count < index) {
                 if ((cid = insertNodes(json, json->nodes[nid].last, (int) (index - count), nid)) < 0) {
                     return R_ERR_CANT_CREATE;
@@ -1382,17 +1352,13 @@ static int jquerySetTerm(Json *json, int nid, cchar *property, cchar *rest, int 
 
     } else {
         if (rest) {
-            /*
-                Convert intervening scalars to containers; dot and bracket syntax accept either container type.
-             */
+            // Convert intervening scalars to containers; dot and bracket syntax accept either container type.
             ntype = json->nodes[id].type;
             if (!(ntype & (JSON_OBJECT | JSON_ARRAY))) {
                 setNode(json, id, qtype, property, 1, 0, 0);
             }
         } else {
-            /*
-                Store the value before removing a replaced container's subtree, as the value may point into it.
-             */
+            // Store the value before removing a replaced container's subtree, as the value may point into it.
             count = (json->nodes[id].type & (JSON_OBJECT | JSON_ARRAY)) ? json->nodes[id].last - id - 1 : 0;
             setNode(json, id, type, property, 1, value, 1);
             if (count > 0) {
@@ -1858,6 +1824,65 @@ PUBLIC int jsonRemove(Json *json, int nid, cchar *key)
 }
 
 /*
+    Remove the children of a node selected by proc in one pass. Kept children slide down over removed ones,
+    so each node is moved and re-indexed once regardless of how many children are removed.
+ */
+PUBLIC int jsonRemoveIf(Json *json, int nid, cchar *key, JsonRemoveProc proc, void *arg)
+{
+    JsonNode *nodes;
+    int      count, end, i, last, removed, size, to, cid;
+
+    if (!json || !proc || nid < 0 || nid >= json->count) {
+        return R_ERR_BAD_ARGS;
+    }
+    if (json->lock) {
+        return jerror(json, "Cannot remove from a locked JSON object");
+    }
+    if (key && (nid = jquery(json, nid, key, 0, 0)) < 0) {
+        return R_ERR_CANT_FIND;
+    }
+    nodes = json->nodes;
+    last = nodes[nid].last;
+    count = 0;
+    removed = 0;
+
+    for (cid = to = nid + 1; cid < last; cid = end) {
+        end = nodes[cid].last;
+        size = end - cid;
+        if (proc(arg, json, &nodes[cid], cid)) {
+            for (i = cid; i < end; i++) {
+                freeNode(&nodes[i]);
+            }
+            removed += size;
+            count++;
+        } else {
+            if (removed) {
+                memmove(&nodes[to], &nodes[cid], (size_t) size * sizeof(JsonNode));
+                for (i = to; i < to + size; i++) {
+                    nodes[i].last -= removed;
+                }
+            }
+            to += size;
+        }
+    }
+    if (removed == 0) {
+        return 0;
+    }
+    if (last < json->count) {
+        memmove(&nodes[to], &nodes[last], (size_t) (json->count - last) * sizeof(JsonNode));
+    }
+    json->count -= removed;
+
+    //  Kept children are already re-indexed. Everything else ending at or after the old range end shifts down.
+    for (i = 0; i < json->count; i++) {
+        if ((i <= nid || i >= to) && nodes[i].last >= last) {
+            nodes[i].last -= removed;
+        }
+    }
+    return count;
+}
+
+/*
     Convert a JSON value to a string and add to the given buffer.
  */
 static int putValueToBuf(const Json *json, RBuf *buf, cchar *value, int flags, int indent, int depth)
@@ -2003,12 +2028,7 @@ static int nodeToString(const Json *json, int nid, int indent, int depth, int fl
         rPutToBuf(buf, "<%d/%d> ", nid, node->last);
     }
     if (node->type & JSON_PRIMITIVE) {
-        /*
-            "undefined" is a JSON5 primitive with no JSON representation. Emitting it
-            verbatim into a JSON document produces text no JSON parser will accept, so
-            render it as null when the caller asked for JSON quoting. JSON5 and JS output
-            keep it, where it is legal.
-         */
+        //  "undefined" has no JSON representation, so render it as null for JSON. JSON5 and JS keep it
         if ((flags & JSON_DOUBLE_QUOTES) && smatch(node->value, "undefined")) {
             rPutStringToBuf(buf, "null");
         } else {
@@ -2017,11 +2037,7 @@ static int nodeToString(const Json *json, int nid, int indent, int depth, int fl
         nid++;
 
     } else if (node->type & JSON_REGEXP) {
-        /*
-            A regular expression is a JSON6 extension with no JSON representation.
-            Render the pattern as a quoted string when the caller asked for JSON
-            quoting, as "undefined" is rendered as null. JSON5 and JS keep /pattern/.
-         */
+        //  A regular expression has no JSON representation, so render it as a string. JSON5 and JS keep /pattern/
         if (flags & JSON_DOUBLE_QUOTES) {
             if ((rc = putValueToBuf(json, buf, node->value, flags, indent, depth)) < 0) {
                 return rc;
@@ -2302,11 +2318,7 @@ static int blendRecurse(Json *dest, int did, cchar *dkey, const Json *csrc, int 
     }
     if (dkey && *dkey) {
         if ((id = jquery(dest, did, dkey, 0, 0)) < 0) {
-            /*
-                Creating the destination key can fail -- an array parent cannot take a
-                named property, and the node array can hit its limit. The result was
-                used as an index without checking, so a failure indexed out of bounds.
-             */
+            //  Creating the key can fail: an array parent cannot take a named property, or the node limit is hit
             if ((did = jquery(dest, did, dkey, "", JSON_OBJECT)) < 0) {
                 jsonFree(tmpSrc);
                 return R_ERR_CANT_CREATE;
@@ -2333,15 +2345,18 @@ static int blendRecurse(Json *dest, int did, cchar *dkey, const Json *csrc, int 
     }
     if (sp->type & JSON_OBJECT) {
         if (!(dp->type & JSON_OBJECT)) {
-            // Convert destination to object
+            // Convert destination to object. An array destination loses its elements.
+            if (dp->last - did > 1) {
+                removeNodes(dest, did + 1, dp->last - did - 1);
+                dp = &dest->nodes[did];
+            }
             setNode(dest, did, sp->type, dp->name, 1, 0, 0);
         }
         //  Examine each property for: JSON_APPEND (default) | JSON_REPLACE)
         for (ITERATE_JSON(src, sp, spc, sidc)) {
             property = src->nodes[sidc].name;
             pflags = flags;
-            //  A null name has no combine prefix to decode. Belt and braces: the parser
-            //  no longer creates one, but the node API can still set one.
+            //  A null name has no combine prefix to decode. The parser never creates one, but the node API can
             if (flags & JSON_COMBINE && property) {
                 kind = property[0];
                 if (kind == '+') {
@@ -2393,11 +2408,7 @@ static int blendRecurse(Json *dest, int did, cchar *dkey, const Json *csrc, int 
                     jsonFree(tmpSrc);
                     return rc;
                 }
-                /*
-                    A JSON_REPLACE that empties a property leaves it in place with an empty
-                    value. Pruning the property instead would be a behaviour change, so it is
-                    not done here.
-                 */
+                //  A JSON_REPLACE that empties a property leaves it in place with an empty value
                 dp = &dest->nodes[did];
             }
         }
@@ -2448,14 +2459,20 @@ static int blendRecurse(Json *dest, int did, cchar *dkey, const Json *csrc, int 
             if (--slen > 0) {
                 // Keep the existing array and just copy the elements
                 copyNodes(dest, did + 1, src, sid + 1, slen);
-                if (dp->allocatedValue) {
-                    rFree(dp->value);
-                    dp->value = 0;
-                }
-                dp->type = JSON_ARRAY;
             }
+            if (dp->allocatedValue) {
+                rFree(dp->value);
+            }
+            dp->value = 0;
+            dp->allocatedValue = 0;
+            dp->type = JSON_ARRAY;
         }
     } else {
+        //  A scalar replaces the whole destination node, so a destination container loses its subtree
+        if (!(flags & JSON_CCREATE) && (dp->type & (JSON_OBJECT | JSON_ARRAY)) && dp->last - did > 1) {
+            removeNodes(dest, did + 1, dp->last - did - 1);
+            dp = &dest->nodes[did];
+        }
         if (flags & JSON_APPEND) {
             //  Build the joined value before releasing the old one, as JSON_REPLACE does
             value = sjoin(dp->value, " ", sp->value, NULL);
@@ -2469,17 +2486,17 @@ static int blendRecurse(Json *dest, int did, cchar *dkey, const Json *csrc, int 
             freeNode(dp);
             dp->value = value;
             dp->allocatedValue = 1;
-            dp->type = sp->type;
+            dp->type = JSON_STRING;
 
         } else if (flags & JSON_CCREATE) {
             // Do nothing
 
         } else if (flags & JSON_REMOVE_UNDEF && smatch(sp->value, "undefined")) {
-            removeNodes(dest, did, 1);
-            // dp = &dest->nodes[did];
+            removeNodes(dest, did, dp->last - did);
 
         } else {
-            copyNodes(dest, did, src, sid, 1);
+            //  The destination keeps its own name: the source root has none, or carries a combine prefix
+            setNode(dest, did, sp->type, dp->name, 1, sp->value, 1);
         }
     }
     jsonFree(tmpSrc);
@@ -2487,19 +2504,47 @@ static int blendRecurse(Json *dest, int did, cchar *dkey, const Json *csrc, int 
 }
 
 /*
-    Deep copy of a JSON tree
+    Deep copy of a JSON tree in one pass over the node array.
+    Trees with containers nested deeper than ME_JSON_MAX_RECURSION are refused.
  */
 PUBLIC Json *jsonClone(const Json *csrc, int flags)
 {
-    Json *dest;
+    Json     *dest;
+    JsonNode *sp, *dp;
+    int      ends[ME_JSON_MAX_RECURSION + 1];
+    int      depth, i;
 
     (void) flags;
 
     dest = jsonAlloc();
-    if (csrc && jsonBlend(dest, 0, 0, csrc, 0, 0, 0) < 0) {
-        jsonFree(dest);
-        return NULL;
+    if (!csrc || csrc->count == 0) {
+        return dest;
     }
+    for (depth = 0, i = 0; i < csrc->count; i++) {
+        while (depth > 0 && i >= ends[depth - 1]) {
+            depth--;
+        }
+        if (csrc->nodes[i].type & (JSON_OBJECT | JSON_ARRAY)) {
+            if (depth > ME_JSON_MAX_RECURSION) {
+                jsonFree(dest);
+                return NULL;
+            }
+            ends[depth++] = csrc->nodes[i].last;
+        }
+    }
+    rFree(dest->nodes);
+    dest->size = max(csrc->count, ME_JSON_INC);
+    dest->nodes = rAlloc(sizeof(JsonNode) * (size_t) dest->size);
+    for (i = 0; i < csrc->count; i++) {
+        sp = &csrc->nodes[i];
+        dp = &dest->nodes[i];
+        *dp = *sp;
+        dp->name = sp->name ? sclone(sp->name) : NULL;
+        dp->allocatedName = sp->name != NULL;
+        dp->value = sp->value ? sclone(sp->value) : NULL;
+        dp->allocatedValue = sp->value != NULL;
+    }
+    dest->count = csrc->count;
     return dest;
 }
 #endif /* JSON_BLEND */
@@ -2601,8 +2646,7 @@ PUBLIC int jsonCheckIteration(struct Json *json, int count, int nid)
 
         [ '-' ] ( '0' | [1-9] *digit ) [ '.' 1*digit ] [ ('e'|'E') [ '+'|'-' ] 1*digit ]
 
-    This is a grammar, not a character-set test. Anything else -- "01", "1.", "1e",
-    "-", "1-2", "12x" -- is a string, and quoting it is what keeps JSON output valid.
+    Anything else, such as "01", "1." or "12x", is a string, and quoting it keeps JSON output valid.
  */
 static bool isfnumber(cchar *s, size_t len)
 {

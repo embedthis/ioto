@@ -1,11 +1,8 @@
 /*
     methods-config.tst.c - Where the server's accepted-method set comes from
 
-    The method hash is the server's only method gate. It used to be derived from the CORS response
-    header "web.headers.Access-Control-Allow-Methods", so setting that header to satisfy a browser
-    preflight silently granted PUT and DELETE over the document root to every route without its own
-    methods array. It now comes from "web.methods", and PUT and DELETE are never granted host-wide:
-    a route must list them.
+    The method set comes from "web.methods", never from the CORS Access-Control-Allow-Methods header,
+    and PUT and DELETE are never granted host-wide: a route must list them.
 
     Each case runs its own in-process host. Ports 4295-4297 are used by this test alone.
 

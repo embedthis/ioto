@@ -1,13 +1,9 @@
 /*
     fault.tst.c - Unit tests for client resilience against a malformed or hostile server
 
-    The web test server is well behaved, so nothing else in the suite reaches the client's response
-    parsing and read error paths. These tests stand up a raw TCP listener in-process and answer with
-    crafted bytes: truncated status lines, impossible status codes, malformed headers, a body shorter
-    than its Content-Length, broken chunk framing and forged WebSocket handshakes.
-
-    A device that trusts whatever a remote server sends it is the case that matters here -- each of
-    these must produce a clean error, never a crash, a hang or a silently truncated response.
+    An in-process raw TCP listener answers with crafted bytes (truncated status lines, malformed headers,
+    short bodies, broken chunk framing, forged WebSocket handshakes). Each must produce a clean error,
+    never a crash, hang or silently truncated response.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -61,15 +57,12 @@ static void faultHandler(void *data, RSocket *sp)
     }
     /*
         Answer requests until the client stops asking. A scripted exchange (replies[]) keeps the
-        connection open between requests, as a real keep-alive server does -- closing after each
-        reply would make the client retry on a dead socket and never reach the second reply.
+        connection open between requests like a keep-alive server, so the client reaches each reply.
      */
     do {
         /*
-            Read the whole request, not just the first segment. The client writes headers and body
-            separately, so a single read can return only the headers -- which would make any test
-            that asserts on the request body flap. The first 4K is kept for the tests to inspect;
-            a larger body is drained and counted so the client is never left blocked on a write.
+            Read the whole request: the client writes headers and body separately. Keep the first 4K for
+            the tests to inspect; drain and count the rest so the client never blocks on a write.
          */
         memset(buf, 0, sizeof(buf));
         memset(tail, 0, sizeof(tail));
@@ -540,6 +533,100 @@ static void testBodilessStatus()
 }
 
 /*
+    Bytes beyond the declared Content-Length are not part of the response. urlRead must stop at the
+    declared length and the connection must not be reused.
+ */
+static void testBodyBeyondContentLength()
+{
+    Url   *up;
+    char  buf[64], url[128];
+    ssize nbytes, total;
+
+    reply = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nHELLOEXTRABYTES!";
+    replyLen = slen(reply);
+    up = urlAlloc(0);
+    ttrue(urlStart(up, "GET", SFMT(url, "http://127.0.0.1:%d/fault", faultPort)) == 0);
+    total = 0;
+    while ((nbytes = urlRead(up, buf, sizeof(buf))) > 0) {
+        total += nbytes;
+    }
+    ttrue(urlGetStatus(up) == 200);
+    ttrue(total == 5);
+    ttrue(up->close);
+    urlFree(up);
+}
+
+/*
+    A HEAD may be answered by an interim response followed by the final one. The interim response
+    must not discard the final one.
+ */
+static void testHeadAfterInterim()
+{
+    Url *up;
+
+    up = urlAlloc(0);
+    ttrue(faultRequest(up, "HEAD", "HTTP/1.1 100 Continue\r\n\r\n"
+                                   "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n") == 200);
+    ttrue(urlGetError(up) == NULL);
+    urlFree(up);
+}
+
+/*
+    Host and Authorization are suppressed only by a header of that name, not by the text appearing
+    inside another header's name or value.
+ */
+static void testHeaderNameSubstring()
+{
+    Url  *up;
+    char url[128];
+
+    reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    replyLen = slen(reply);
+    SFMT(url, "http://127.0.0.1:%d/fault", faultPort);
+
+    up = urlAlloc(0);
+    urlSetAuth(up, "bob", "password", "basic");
+    ttrue(urlFetch(up, "GET", url, NULL, 0, "X-Forwarded-Host: example.com\r\nX-Note: authorization: none\r\n") == 200);
+    ttrue(sncaselesscontains(lastRequest, "\r\nHost: 127.0.0.1", 0) != NULL);
+    ttrue(sncaselesscontains(lastRequest, "\r\nAuthorization: Basic", 0) != NULL);
+    urlFree(up);
+
+    //  A real Host or Authorization header from the caller still replaces the generated one
+    up = urlAlloc(0);
+    urlSetAuth(up, "bob", "password", "basic");
+    ttrue(urlFetch(up, "GET", url, NULL, 0, "Host: other.example\r\nAuthorization: Bearer abc\r\n") == 200);
+    ttrue(sncaselesscontains(lastRequest, "\r\nHost: other.example", 0) != NULL);
+    ttrue(sncaselesscontains(lastRequest, "Basic", 0) == NULL);
+    urlFree(up);
+}
+
+/*
+    A request head larger than the initial buffer must be sent intact
+ */
+static void testLargeRequestHead()
+{
+    Url  *up;
+    char *headers, url[128];
+    int  i;
+
+    headers = rAlloc(6200);
+    scopy(headers, 6200, "X-Large: ");
+    for (i = (int) slen(headers); i < 6100; i++) {
+        headers[i] = 'a';
+    }
+    headers[i++] = '\r';
+    headers[i++] = '\n';
+    headers[i] = '\0';
+    reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    replyLen = slen(reply);
+    up = urlAlloc(0);
+    ttrue(urlFetch(up, "GET", SFMT(url, "http://127.0.0.1:%d/fault", faultPort), NULL, 0, headers) == 200);
+    ttrue(urlGetError(up) == NULL);
+    urlFree(up);
+    rFree(headers);
+}
+
+/*
     RFC 7230 3.3.3: Content-Length headers that disagree make the message unframable
  */
 static void testConflictingContentLength()
@@ -587,8 +674,7 @@ static void testFramingPrecedence()
 
 /*
     RFC 7230 3.3.3 case 7: with neither Content-Length nor a transfer coding the body runs to the
-    connection close. That is how an HTTP/1.0 server frames a response of unknown length, and the
-    client used to report "Cannot read response" and discard the body when it arrived.
+    connection close, as an HTTP/1.0 server frames a response of unknown length. The body must be delivered.
  */
 static void testCloseDelimitedBody()
 {
@@ -895,10 +981,8 @@ static void testWebSocketClientKey()
 
 #if URL_AUTH
 /*
-    What the client puts on the wire for digest auth. Every other digest test in the suite proves
-    only that the test server accepted the header; none of them can see it, because the server
-    tokenises the Authorization value in place while parsing it. Reading the raw request here is
-    the only way to hold the header itself to RFC 7616.
+    Check the digest Authorization header the client puts on the wire against RFC 7616, by reading the
+    raw request rather than relying on the test server accepting it.
  */
 static void testDigestAuthorizationHeader()
 {
@@ -2099,6 +2183,143 @@ static void testSlowResponseTimeout()
     rFree(response);
 }
 
+/*
+    Trailing white space trimmed from a header value leaves extra nulls in the tokenized headers.
+    The header walk must still step from name to name, never swap names and values.
+ */
+static void testHeaderTrailingWhitespace()
+{
+    Url  *up;
+    char *cookie;
+
+    up = urlAlloc(0);
+    ttrue(faultFetch(up, "HTTP/1.1 200 OK\r\n"
+                     "X-A: a  \r\n"
+                     "Location: /good\r\n"
+                     "X-B: Location\r\n"
+                     "Set-Cookie: sid=right\r\n"
+                     "X-C: Set-Cookie\r\n"
+                     "X-D: \t\r\n"
+                     "X-E: e\r\n"
+                     "Content-Length: 0\r\n\r\n") == 200);
+    tmatch(urlGetHeader(up, "Location"), "/good");
+    tmatch(urlGetHeader(up, "X-B"), "Location");
+    tmatch(urlGetHeader(up, "X-C"), "Set-Cookie");
+    tmatch(urlGetHeader(up, "X-D"), "");
+    tmatch(urlGetHeader(up, "X-E"), "e");
+    cookie = urlGetCookie(up, "sid");
+    tmatch(cookie, "right");
+    rFree(cookie);
+    urlFree(up);
+}
+
+/*
+    A caller's Content-Length must be found after a header line of any length, so the client adds
+    no second framing header of its own.
+ */
+static void testCallerContentLength()
+{
+    Url   *up;
+    cchar *cp;
+    char  url[128];
+    int   count;
+
+    reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    replyLen = slen(reply);
+    SFMT(url, "http://127.0.0.1:%d/upload", faultPort);
+
+    lastRequest[0] = '\0';
+    up = urlAlloc(0);
+    ttrue(urlFetch(up, "POST", url, "hello", 5, "X: a\r\nContent-Length: 5\r\n") == 200);
+    ttrue(scontains(lastRequest, "Transfer-Encoding") == 0);
+    for (count = 0, cp = lastRequest; (cp = sncaselesscontains(cp, "Content-Length:", 0)) != 0; cp++) {
+        count++;
+    }
+    teqi(count, 1);
+    urlFree(up);
+
+    //  Streamed: the caller writes its own Content-Length, so the body must not also be chunked
+    lastRequest[0] = '\0';
+    up = urlAlloc(0);
+    ttrue(urlStart(up, "POST", url) == 0);
+    ttrue(urlWriteHeaders(up, "X: a\r\nContent-Length: 5\r\n") == 0);
+    ttrue(urlWrite(up, "hello", 5) == 5);
+    ttrue(urlFinalize(up) == 0);
+    ttrue(urlGetStatus(up) == 200);
+    ttrue(scontains(lastRequest, "Transfer-Encoding") == 0);
+    tcontains(lastRequest, "\r\n\r\nhello");
+    urlFree(up);
+}
+
+/*
+    A client that sends Connection: close must not reuse the connection, even when the server
+    closes without echoing the header. The streaming path has no stale-connection retry to hide it.
+ */
+static void testCallerConnectionClose()
+{
+    Url  *up;
+    char url[128];
+    int  i;
+
+    //  The unscripted fault server answers one request per connection and then closes
+    reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    replyLen = slen(reply);
+    SFMT(url, "http://127.0.0.1:%d/close", faultPort);
+
+    up = urlAlloc(0);
+    for (i = 0; i < 2; i++) {
+        ttrue(urlStart(up, "GET", url) == 0);
+        ttrue(urlWriteHeaders(up, "Connection: close\r\n") == 0);
+        ttrue(urlFinalize(up) == 0);
+        ttrue(urlGetStatus(up) == 200);
+        tmatch(urlGetResponse(up), "ok");
+        ttrue(urlGetError(up) == NULL);
+    }
+    urlFree(up);
+}
+
+/*
+    urlGet and urlPost have no error channel but their result, so a body that failed or was cut off
+    at the response limit must return NULL, never an empty or truncated body as a success.
+ */
+static void testConvenienceBodyError()
+{
+    RBuf *buf;
+    char url[128], *response;
+    int  i;
+
+    SFMT(url, "http://127.0.0.1:%d/fault", faultPort);
+    reply = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly-a-few";
+    replyLen = slen(reply);
+    response = urlGet(url, NULL);
+    tnull(response);
+    rFree(response);
+
+    response = urlPost(url, "data", 4, NULL);
+    tnull(response);
+    rFree(response);
+
+    //  A chunked body larger than the default 1MB response limit
+    buf = rAllocBuf(0);
+    rPutStringToBuf(buf, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+    for (i = 0; i < 17; i++) {
+        rPutToBuf(buf, "%x\r\n", 65536);
+        rReserveBufSpace(buf, 65536);
+        memset(rGetBufEnd(buf), 'A', 65536);
+        rAdjustBufEnd(buf, 65536);
+        rPutStringToBuf(buf, "\r\n");
+    }
+    rPutStringToBuf(buf, "0\r\n\r\n");
+    reply = rBufToString(buf);
+    replyLen = rGetBufLength(buf);
+    response = urlGet(url, NULL);
+    tnull(response);
+    rFree(response);
+    reply = 0;
+    replyLen = 0;
+    rFreeBuf(buf);
+}
+
 static void testFiber()
 {
     if (!startFaultServer()) {
@@ -2121,6 +2342,10 @@ static void testFiber()
     testDribbledResponse();
     testInterimResponse();
     testBodilessStatus();
+    testBodyBeyondContentLength();
+    testHeadAfterInterim();
+    testHeaderNameSubstring();
+    testLargeRequestHead();
     testConflictingContentLength();
     testFramingPrecedence();
     testCloseDelimitedBody();
@@ -2155,6 +2380,10 @@ static void testFiber()
     testRequestSplitting();
     testSlowResponseTimeout();
     testStalledServer();
+    testHeaderTrailingWhitespace();
+    testCallerContentLength();
+    testCallerConnectionClose();
+    testConvenienceBodyError();
 #if URL_AUTH
     testDigestAuthorizationHeader();
     testBasicAuthorizationHeader();

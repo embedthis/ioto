@@ -68,7 +68,8 @@ static void testAuthConfig()
     ttrue(smatch(host->realm, "Test Realm"), "Realm should match config");
     ttrue(smatch(host->authType, "digest"), "Auth type should be digest");
     ttrue(smatch(host->algorithm, "SHA-256"), "Algorithm should be SHA-256");
-    ttrue(smatch(host->secret, "test-secret-1234567890abcdef"), "Secret should match");
+    ttrue(sstarts(host->secret, "test-secret-1234567890abcdef:") && slen(host->secret) > 40,
+          "Secret should be the configured value joined with a per-process value");
 
     // Verify users loaded
     user = webLookupUser(host, "alice");

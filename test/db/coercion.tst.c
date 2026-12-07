@@ -313,7 +313,7 @@ static void testStringCoercion()
 }
 
 /*
-    An undefined value is left untouched and unknown properties are dropped
+    An undefined value is not stored and unknown properties are dropped
  */
 static void testUndefinedAndUnknown()
 {
@@ -326,6 +326,8 @@ static void testUndefinedAndUnknown()
     item = dbCreate(db, "Port", DB_JSON("{id:'u1', name:'eth0', speed:undefined}"), NULL);
     tnotnull(item);
     tmatch(dbField(item, "name"), "eth0");
+    //  The undefined value is dropped, so the default applies
+    teqll(dbFieldNumber(item, "speed"), 1000);
 
     //  A property that is not in the model is silently dropped
     item = dbCreate(db, "Port", DB_PROPS(

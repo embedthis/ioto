@@ -1,4 +1,4 @@
-/* upload-dir.tst.c -- Upload directory defaults and startup validation. */
+/* upload-dir.tst.c - Upload directory defaults and startup validation. */
 #include "test.h"
 
 #if ME_WIN_LIKE

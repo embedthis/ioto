@@ -4,10 +4,8 @@
 #   Uses pre-generated project files from projects/gmake2/.
 #   Auto-detects platform. No premake5 required for building.
 #
-#   Only targets that work in the published source distribution belong here. Anything that needs a
-#   tool, script or checkout that the archive does not carry -- documentation generation, packaging,
-#   formatting, project regeneration, the security gates -- lives in .local.mk, which is not in the
-#   repository. See the header of that file.
+#   Only targets that work in the published source distribution belong here. Targets needing tools
+#   the distribution does not carry live in .local.mk.
 #
 #   Use "make help" for a list of available make variable options.
 #
@@ -59,9 +57,8 @@ all: build
 build: lib apps
 
 #
-#   The debug and release configurations keep their objects apart but write the same build/bin, so
-#   building one after the other could leave the other's newer libioto.a, tools or apps in place.
-#   build/bin/.config records the configuration that built build/bin; a different one removes it.
+#   Debug and release share build/bin. build/bin/.config records the configuration that built it,
+#   and a different configuration removes it so no stale library, tools or apps remain.
 #
 switch-config:
 	@if [ -f $(BIN)/.config ] && [ "$$(cat $(BIN)/.config)" != "$(CONFIG)" ] ; then \
@@ -93,9 +90,8 @@ config-esp32:
 	@bash bin/config-esp32 $(APP) $(ESP_TOP)
 
 #
-#   An app links libioto.a by name from another workspace, so premake gives its makefile no
-#   dependency on the library and an app would keep the old code after the library changed. Name
-#   the library as the link dependency.
+#   Apps link libioto.a by name from another workspace, so premake omits the library dependency.
+#   Name it explicitly so apps relink when the library changes.
 #
 APP_LDDEPS  := $(BIN)/libioto.a
 
@@ -133,7 +129,7 @@ run:
 
 clean:
 	@echo '       [Run] $@'
-	rm -fr $(BUILD)
+	rm -fr $(BUILD) apps/*/build
 	rm -fr ./test/state ./test/*/state/certs ./test/soak/state ./test/stress/state ./test/*/.pidfile
 	rm -fr test/.testme test/*/.testme test/*/certs test/scale/*/certs
 	rm -f .DS_Store */.DS_Store */*/.DS_Store */*/*/.DS_Store
@@ -142,13 +138,9 @@ clean:
 	find . -name '*K.txt' | xargs rm -f
 
 #
-#   TestMe rebuilds a test only when its own source is newer than the binary it cached, so a change
-#   to libioto.a - which is what "make import" delivers - is silently not tested and the suite
-#   reports a pass for code that is no longer there. db/rbtree.tst.c ran that way for as long as it
-#   took to notice. Re-link everything when the library is newer than the binaries.
-#
-#   The suite needs the debug configuration (its web tests link the /test actions only the debug
-#   library compiles), so it builds that first, whatever OPTIMIZE says.
+#   TestMe rebuilds a test only when its source changes, so re-link all tests when libioto.a is
+#   newer than the cached binaries. The suite needs the debug library (its web tests use debug-only
+#   actions), so build that first, whatever OPTIMIZE says.
 #
 test:
 	@$(MAKE) OPTIMIZE=debug build
@@ -161,19 +153,15 @@ test:
 	fi
 
 #
-#   Build and run the suite under Linux in a container, on a macOS host. Verifies the working tree,
-#   not a pushed commit, so a Linux-only defect is caught before CI rather than by it. ARGS is
-#   passed through to tm, so 'make test-linux ARGS="web"' runs that group.
-#
-#   Deliberately absent from "make help": it needs Apple's container tool and bin/test-linux.sh,
-#   which bin/make-dist does not stage, so it is not a target a customer can run.
+#   Build and run the suite under Linux in a container on a macOS host, against the working tree.
+#   ARGS is passed to tm, e.g. 'make test-linux ARGS="web"'. Not in "make help" as it needs
+#   Apple's container tool and a script the distribution does not carry.
 #
 test-linux:
 	@bash bin/test-linux.sh $(ARGS)
 
 #
-#   Prove projects/gmake2 is what projects/premake5.lua generates. A hand edit to a generated
-#   makefile survives until the next regeneration and is then silently reverted.
+#   Verify projects/gmake2 matches what projects/premake5.lua generates, so hand edits are caught.
 #
 verify-projects:
 	@bash bin/verify-projects.sh

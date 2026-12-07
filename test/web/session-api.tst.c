@@ -1,5 +1,5 @@
 /*
-    session-api.tst.c - Session and cookie API invariants
+    session-api.tst.c - Session and cookie API guarantees
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -56,7 +56,7 @@ static char *login(WebHost *host, cchar *username, cchar *role)
 }
 
 /*
-    Invariant: no argument to webSetCookie can add a header or end the header block.
+    No argument to webSetCookie can add a header or end the header block.
  */
 static void testCookiePathInjection(WebHost *host)
 {
@@ -76,7 +76,7 @@ static void testCookiePathInjection(WebHost *host)
 }
 
 /*
-    Invariant: a session variable named by a request-scoped string survives that string.
+    A session variable named by a request-scoped string survives that string.
  */
 static void testSessionVarKeyOwnership(WebHost *host)
 {

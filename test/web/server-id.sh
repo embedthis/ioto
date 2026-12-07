@@ -2,11 +2,8 @@
 #
 #   server-id.sh - Identify this suite's web server. Sourced by prep.sh and setup.sh, not run.
 #
-#   The probe has to identify THIS checkout's server, not merely a server: any other checkout's
-#   document root also has an index.html, so a bare 200 adopted a foreign server on the port and
-#   ran the whole suite against it. prep.sh writes the test directory's own path into
-#   site/${PROBE}, so a second checkout, or the agent's vendored copy of this suite, does not
-#   match, while a server a developer started by hand in this checkout still does.
+#   Identifies THIS checkout's server, not merely a server: prep.sh writes the test directory's path
+#   into site/${PROBE}, so another checkout or a vendored copy of this suite does not match.
 #
 
 #   Must match the healthcheck document in testme.json5
@@ -45,9 +42,7 @@ occupied() {
 }
 
 #
-#   A foreign server holds the port. Adopting it runs the whole suite against a foreign document
-#   root, which surfaces as a dozen unrelated assertion failures rather than as the port conflict
-#   it is, so name the cause instead.
+#   A foreign server holds the port. Name the conflict rather than run the suite against it.
 #
 refuseForeign() {
     echo "Error: another web server is listening on ${ENDPOINT}." >&2

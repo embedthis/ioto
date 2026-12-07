@@ -317,7 +317,7 @@ static void testModelValidation()
 }
 
 /*
-    Reject unsupported validate and crypt attributes; accept map with a warning.
+    Reject unsupported validate, crypt and drop attributes; accept map with a warning.
  */
 static void testUnsupportedAttributes()
 {
@@ -330,6 +330,10 @@ static void testUnsupportedAttributes()
     db = dbOpen("./db/schema-attr-crypt.db", "./schema-attr-crypt.json5", DB_OPEN_RESET);
     tnull(db);
 
+    //  Results return every stored field, so a field marked drop would still be returned
+    db = dbOpen("./db/schema-attr-drop.db", "./schema-attr-drop.json5", DB_OPEN_RESET);
+    tnull(db);
+
     db = dbOpen("./db/schema-attr-map.db", "./schema-attr-map.json5", DB_OPEN_RESET);
     tnotnull(db);
     if (db) {
@@ -340,6 +344,89 @@ static void testUnsupportedAttributes()
     }
 }
 
+
+/*
+    Undefined is the removal marker for merge updates. Without a merge it must not satisfy
+    required, defeat defaults or stand in as a TTL date.
+ */
+static void testUndefinedWithoutMerge()
+{
+    Db      *db;
+    CDbItem *item;
+    char    *id;
+
+    db = dbOpen("./db/schema-undefined.db", "./schema.json", DB_OPEN_RESET);
+    tnotnull(db);
+
+    //  A required field set to undefined is missing
+    item = dbCreate(db, "Event", DB_JSON(
+        "{message:'m', source:'s', severity:'info', subject:undefined}"), NULL);
+    tnull(item);
+    tcontains(dbGetError(db), "subject");
+
+    //  Upsert creating a new item behaves the same
+    item = dbUpdate(db, "Event", DB_JSON(
+        "{id:'e1', message:'m', source:'s', severity:'info', subject:undefined}"), DB_PARAMS(.upsert = 1));
+    tnull(item);
+
+    //  An undefined TTL field is not stored
+    item = dbCreate(db, "Event", DB_JSON(
+        "{message:'m', source:'s', severity:'info', subject:'x', expires:undefined}"), NULL);
+    tnotnull(item);
+    tnull(dbField(item, "expires"));
+    id = sclone(dbField(item, "id"));
+
+    //  An undefined field takes its default
+    item = dbCreate(db, "Settings", DB_JSON("{numeric:undefined}"), NULL);
+    tnotnull(item);
+    teqll(dbFieldNumber(item, "numeric"), 42);
+
+    //  A merge update still removes a field with undefined
+    item = dbUpdate(db, "Event", DB_JSON("{id:'%s', expires:'2099-01-01T00:00:00.000Z'}", id), NULL);
+    tnotnull(item);
+    tnotnull(dbField(item, "expires"));
+    item = dbUpdate(db, "Event", DB_JSON("{id:'%s', expires:undefined}", id), NULL);
+    tnotnull(item);
+    tnull(dbField(item, "expires"));
+
+    //  Upsert replacing an existing item does not keep undefined
+    item = dbUpdate(db, "Event", DB_JSON(
+        "{id:'%s', message:'m', source:'s', severity:'info', subject:undefined}", id), DB_PARAMS(.upsert = 1));
+    tnull(item);
+    rFree(id);
+    dbClose(db);
+}
+
+/*
+    An object or array field rejects a scalar value
+ */
+static void testContainerFieldScalar()
+{
+    Db      *db;
+    CDbItem *item;
+
+    db = dbOpen("./db/schema-container.db", "./blend.json5", DB_OPEN_RESET);
+    tnotnull(db);
+
+    item = dbCreate(db, "Config", DB_JSON("{id:'c1', net:{ip:'1.2.3.4'}, tags:['a']}"), NULL);
+    tnotnull(item);
+
+    item = dbUpdate(db, "Config", DB_JSON("{id:'c1', net:'scalar'}"), NULL);
+    tnull(item);
+    tcontains(dbGetError(db), "net");
+    item = dbUpdate(db, "Config", DB_JSON("{id:'c1', tags:7}"), NULL);
+    tnull(item);
+    item = dbCreate(db, "Config", DB_JSON("{id:'c2', net:true}"), NULL);
+    tnull(item);
+
+    //  The stored item is unchanged and has no promoted top-level properties
+    item = dbGet(db, "Config", DB_PROPS("id", "c1"), NULL);
+    tnotnull(item);
+    tnull(dbField(item, "ip"));
+    tcontains(dbString(item, 0), "1.2.3.4");
+
+    dbClose(db);
+}
 
 static void testUidGenerateSize()
 {
@@ -360,6 +447,8 @@ int main(void)
     testModelValidation();
     testUnsupportedAttributes();
     testUidGenerateSize();
+    testUndefinedWithoutMerge();
+    testContainerFieldScalar();
 
     rTerm();
 }

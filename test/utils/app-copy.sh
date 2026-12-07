@@ -34,7 +34,7 @@ copyApp() {
         echo "apps/$app/state/config is missing. Run make first." >&2
         return 1
     fi
-    # Copy named configuration and site entries; tar exclude patterns differ between GNU tar and Git Bash.
+    # Not tar: exclude patterns differ between GNU tar and Git Bash
     rm -rf "$dir"
     mkdir -p "$dir/state/db"
     copyEntries "$root/apps/$app" "$dir" build projects src esp32 tmp state

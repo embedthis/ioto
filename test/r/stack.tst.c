@@ -9,6 +9,18 @@
 #include "testme.h"
 #include "r.h"
 
+/*
+    ASan's use-after-return detection moves locals to a heap fake stack, so a fiber's stack does not grow.
+ */
+#if defined(__has_feature)
+    #if __has_feature(address_sanitizer)
+        #define TEST_ASAN 1
+    #endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+    #define TEST_ASAN 1
+#endif
+
 /*********************************** Locals ***********************************/
 
 static volatile int    recurseDepth = 0;
@@ -252,7 +264,7 @@ static void testStackGrowthInternal(void)
     // Stack should have grown beyond initial allocation
     // 16 levels * 4KB = 64KB minimum, initial is 32KB
     // Only check on platforms where we manage stacks (not Windows/pthreads/FreeRTOS)
-#if UCTX_ARCH != UCTX_WINDOWS && UCTX_ARCH != UCTX_PTHREADS && !FREERTOS
+#if UCTX_ARCH != UCTX_WINDOWS && UCTX_ARCH != UCTX_PTHREADS && !FREERTOS && !TEST_ASAN
     ttrue(finalCommitted > initialCommitted);
     ttrue(finalCommitted > ME_FIBER_DEFAULT_STACK);
 #endif
@@ -260,12 +272,8 @@ static void testStackGrowthInternal(void)
 
 /*
     A stack that grew past the reset limit is decommitted back to its initial size when the fiber
-    returns to the pool, so one deep call does not leave every pooled fiber holding a large stack.
-    The reset limit is lowered for the duration so the fixture does not have to recurse as far as
-    the default would need.
-
-    The TestMe comparison macros expand their arguments twice, so every call with a side effect
-    is bound to a local before it is asserted.
+    returns to the pool. The reset limit is lowered so the test need not recurse as deep.
+    TestMe macros expand their arguments twice, so side-effecting calls are bound to locals first.
  */
 static void testStackResetOnPooling(void)
 {
@@ -275,10 +283,7 @@ static void testStackResetOnPooling(void)
 
     rGetFiberStackLimits(&origInitial, &origMax, &origGrow, &origReset);
 
-    /*
-        Reset anything committed beyond the initial size. The limit is a "greater than" test, so
-        it has to sit below what the recursion will commit for the reset to fire at all.
-     */
+    //  The limit is a "greater than" test, so it must sit below what the recursion commits
     rSetFiberStackLimits(0, 0, 0, origInitial);
 
     initialCommitted = 0;
@@ -292,21 +297,19 @@ static void testStackResetOnPooling(void)
 
     ttrue(recurseDepth >= 10);
     //  Commit accounting is only ours on platforms where we manage stacks
-#if UCTX_ARCH != UCTX_WINDOWS && UCTX_ARCH != UCTX_PTHREADS && !FREERTOS
+#if UCTX_ARCH != UCTX_WINDOWS && UCTX_ARCH != UCTX_PTHREADS && !FREERTOS && !TEST_ASAN
     ttrue(finalCommitted > rGetPageSize());
 #endif
 
-    /*
-        The fiber has completed and gone back to the pool. Taking it out again must hand back a
-        stack trimmed to its initial size rather than the one it grew to: the whole point of the
-        reset is that one deep call does not leave every pooled fiber holding a large stack.
-     */
+    //  The pooled fiber must come back with its stack trimmed to the initial size
     fiber = rAllocFiber("reset-check", runFiber, NULL);
     tnotnull(fiber);
     committed = fiber->stackInfo.committed;
 #if UCTX_ARCH != UCTX_WINDOWS && UCTX_ARCH != UCTX_PTHREADS && !FREERTOS
     ttrue(committed <= origInitial);
+#if !TEST_ASAN
     ttrue(committed < finalCommitted);
+#endif
 #endif
     rFreeFiber(fiber);
 

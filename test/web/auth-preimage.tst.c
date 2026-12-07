@@ -1,16 +1,8 @@
 /*
     auth-preimage.tst.c - Hash preimages must not silently truncate
 
-    Every preimage in the authentication path was assembled with SFMT into a fixed stack buffer.
-    SFMT truncates rather than overflowing, so there was no memory-safety bug, but the truncation
-    was silent and was applied to inputs the client controls. Two inputs differing only past the
-    cut produce an identical preimage and therefore an identical hash, which in a credential
-    comparator is a collision the attacker chooses.
-
-    webHashPassword is the function an application calls to hash a password for storage, so a long
-    username silently produced a weak stored credential. It is exercised here directly rather than
-    over the wire: an over-long username on the Basic path is now refused at the parse boundary and
-    an unknown user is challenged anyway, so the collision is not observable from outside.
+    Two inputs differing only past a truncation point would hash identically. webHashPassword is
+    tested directly because over-long usernames are refused before hashing on the wire.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -37,9 +29,7 @@ static cchar *CONFIG =
 /************************************ Code ************************************/
 
 /*
-    H(username:realm:password) in a 512-byte buffer: a 600-character username truncated the realm
-    and the whole password out of the preimage, so every password hashed to the same value for
-    that username.
+    A 600-character username must not push the realm and password out of H(username:realm:password)
  */
 static void testLongUsernameKeepsPasswordInPreimage(void)
 {

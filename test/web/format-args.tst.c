@@ -1,14 +1,8 @@
 /*
-    format-args.tst.c - Regression tests for variadic format argument handling
+    format-args.tst.c - Variadic format argument handling
 
-    A format conversion that does not match the width of its argument consumes the wrong number
-    of varargs slots. When pointer arguments follow the mismatched conversion, every one of them
-    is read from the wrong slot and then dereferenced as a string - disclosing unrelated memory
-    into a response header, or faulting.
-
-    These tests pin the rendered output of every response header and body that is produced by a
-    variadic wrapper carrying a 64-bit argument ahead of a string argument, and confirm that
-    caller-supplied data is never interpreted as a format string.
+    Pins the output of each response header and body formatted with a 64-bit argument ahead of a
+    string argument, and confirms caller data is never used as a format string.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -82,9 +76,7 @@ static void testSetCookieRendering(void)
 }
 
 /*
-    Max-Age above 2^31 seconds. This is the case a %d conversion cannot render on any ABI:
-    it truncates to 32 bits and wraps negative. On 32-bit ABIs the same defect additionally
-    shifts the four string arguments that follow.
+    Max-Age above 2^31 seconds, which a 32-bit conversion cannot render.
  */
 static void testLargeMaxAgeRendering(void)
 {
@@ -139,7 +131,7 @@ static void testSessionCookieRendering(void)
 
 /*
     The pre-auth path. webCheckSecurityToken calls webAddSecurityToken on failure, which creates
-    a session and sets a cookie - reachable with no credentials on any xsrf route.
+    a session and sets a cookie, reachable with no credentials on any xsrf route.
  */
 static void testAnonymousXsrfCookieRendering(void)
 {
@@ -217,13 +209,8 @@ static void testKeepAliveRendering(void)
     if (header) {
         ttrue(isCleanHeader(header), "Keep-Alive must contain only printable ASCII");
         /*
-            The timeout is what remains of the request budget, not the budget itself, and the
-            division to seconds truncates -- so it reads one less as soon as a single millisecond
-            has passed on the connection. Pinning REQUEST_TIMEOUT exactly asserted that the host
-            answered within the same millisecond it accepted, which held on a fast loopback and
-            failed on a slower one. Assert the range instead: a shifted or truncated 64-bit
-            conversion lands well outside it, which is what this file exists to catch, and a slow
-            host does not. The header is reported so a failure says which of the two it was.
+            The timeout is what remains of the request budget, so assert a range rather than an
+            exact value. A shifted or truncated conversion lands well outside it.
          */
         cp = scontains(header, "timeout=");
         ttrue(cp != 0, "Keep-Alive must carry a timeout: %s", header);
@@ -330,8 +317,7 @@ static void testFormatStringInjection(void)
 }
 
 /*
-    The session timeout is stored as Ticks. A 32-bit field would clamp any lifetime beyond
-    about 24.8 days, so a configured 30 days could never render.
+    The session timeout is stored as Ticks, so a lifetime beyond 24.8 days must render.
  */
 static void testLongSessionTimeout(void)
 {

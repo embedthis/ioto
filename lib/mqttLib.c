@@ -46,6 +46,13 @@
     #define MQTT_THROTTLE_DECAY_PERCENT 400 /** Decay throttle delay by 0.25% (1/400) per second */
 #endif
 
+#ifndef MQTT_RECV_BURST
+    #define MQTT_RECV_BURST         (64 * 1024) /** Packet bytes processed before yielding */
+#endif
+#ifndef MQTT_RECV_PACKET_COST
+    #define MQTT_RECV_PACKET_COST   1024        /** Minimum burst charge per packet */
+#endif
+
 #define MQTT_HTONS(s) htons(s)
 #define MQTT_NTOHS(s) ntohs(s)
 #define MQTT_WAIT_TIMEOUT (15 * TPS)
@@ -145,7 +152,8 @@ static MqttTopic *allocTopic(Mqtt *mq, MqttCallback callback, cchar *topic, Mqtt
 static void dequeueMsg(Mqtt *mq, MqttMsg *msg);
 static cchar *findMaster(Mqtt *mq, cchar *topic);
 static MqttMsg *findMsg(Mqtt *mq, MqttPacketType type, int id);
-static MqttMsg *findMsgByType(Mqtt *mq, MqttPacketType type);
+static MqttMsg *findSent(Mqtt *mq, MqttPacketType type, int id);
+static int countMsgs(Mqtt *mq, MqttPacketType type);
 static void freeMsg(MqttMsg *msg);
 static void freeTopics(Mqtt *mq, cchar *topic, cchar *prefix);
 static void freeTopic(MqttTopic *tp);
@@ -211,6 +219,7 @@ PUBLIC Mqtt *mqttAlloc(cchar *clientId, MqttEventProc proc)
     mq->head.next = mq->head.prev = &mq->head;
     mq->msgTimeout = MQTT_MSG_TIMEOUT;
     mq->maxMessage = MQTT_MAX_MESSAGE_SIZE;
+    mq->maxQueue = MQTT_MAX_QUEUE;
     mq->mask = R_READABLE;
     mq->lastActivity = rGetTicks();
     mq->masterTopics = rAllocList(0, R_DYNAMIC_VALUE);
@@ -224,9 +233,14 @@ PUBLIC void mqttFree(Mqtt *mq)
     if (!mq || mq->freeing) return;
 
     if (mq->holds > 0) {
-        /* Defer destruction requested by callbacks until the holder releases the instance. */
+        //  Defer destruction requested by callbacks until the holder releases the instance
         mq->freeing = 1;
         mq->error = R_ERR_CANT_COMPLETE;
+        //  The caller owns the socket and may free it once this returns: the deferred teardown must not reach it
+        if (mq->sock && mq->sock->wait) {
+            rSetWaitMask(mq->sock->wait, 0, 0);
+        }
+        mq->sock = NULL;
         return;
     }
     freeMqtt(mq);
@@ -234,11 +248,28 @@ PUBLIC void mqttFree(Mqtt *mq)
 
 static void freeMqtt(Mqtt *mq)
 {
+    /*
+        Mark the client dead before resuming its waiters. A resumed fiber may call mqttFree again or
+        retry the failed operation, and neither may reach this instance once it is being freed.
+     */
+    mq->freeing = 1;
+    if (!mq->error) {
+        mq->error = R_ERR_CANT_COMPLETE;
+    }
     if (mq->sock && mq->sock->wait) {
         rSetWaitMask(mq->sock->wait, 0, 0);
     }
     resumeFibers(mq);
     waitForFibers(mq);
+    //  Drop anything the unwinding waiters queued, and the wait mask they may have re-armed
+    resumeFibers(mq);
+    if (mq->sock && mq->sock->wait) {
+        rSetWaitMask(mq->sock->wait, 0, 0);
+    }
+    if (mq->connectEvent) {
+        rStopEvent(mq->connectEvent);
+        mq->connectEvent = 0;
+    }
     if (mq->keepAliveEvent) {
         rStopEvent(mq->keepAliveEvent);
     }
@@ -325,22 +356,43 @@ static void processMqtt(Mqtt *mq)
     if (!mq) {
         return;
     }
-    hold(mq);
-    if (mq->sock) {
-        mask = (int) (ssize) (rGetFiber()->result);
-        if (mask & R_READABLE) {
-            recvMsgs(mq);
-        }
+    mask = (int) (ssize) (rGetFiber()->result);
+    if (mq->busy) {
         /*
-            Send whatever is queued, including acknowledgements queued while receiving above.
-            Waiting for a writable event stalls those: the socket is already writable, so there is
-            no transition to wait for. sendMsgs asks for a writable event if a write is partial.
+            A receive or a callback on the processing fiber yielded and the socket became ready
+            again. Running a second receive now would move mq->buf under the parked parser and the
+            MqttRecv that points into it. Have the running instance go round again instead.
          */
-        if (!mq->error && mqttMsgsToSend(mq)) {
-            sendMsgs(mq);
+        mq->rerun = 1;
+        return;
+    }
+    hold(mq);
+    mq->busy = 1;
+    do {
+        mq->rerun = 0;
+        if (mq->sock) {
+            if (mask & R_READABLE) {
+                recvMsgs(mq);
+            }
+            /*
+                Send whatever is queued, including acknowledgements queued while receiving above.
+                Waiting for a writable event stalls those: the socket is already writable, so there is
+                no transition to wait for. sendMsgs asks for a writable event if a write is partial.
+             */
+            if (!mq->error && mqttMsgsToSend(mq)) {
+                sendMsgs(mq);
+            }
+        } else {
+            setError(mq, R_ERR_NETWORK, "Socket closed");
         }
-    } else {
-        setError(mq, R_ERR_NETWORK, "Socket closed");
+        mask = R_READABLE;
+    } while (mq->rerun && !mq->error && !mq->freeing);
+    mq->busy = 0;
+
+    if (mq->freeing) {
+        //  Freed while a receive or a callback yielded: the last holder finishes the teardown
+        release(mq);
+        return;
     }
     if (mq->error) {
         /*
@@ -359,7 +411,9 @@ static void processMqtt(Mqtt *mq)
         }
     } else {
         mask = R_READABLE | (mqttMsgsToSend(mq) ? R_WRITABLE : 0);
-        rSetWaitMask(mq->sock->wait, mask, rGetTicks() + MQTT_WAIT_TIMEOUT);
+        if (mq->sock && mq->sock->wait) {
+            rSetWaitMask(mq->sock->wait, mask, rGetTicks() + MQTT_WAIT_TIMEOUT);
+        }
     }
     release(mq);
 }
@@ -394,12 +448,14 @@ PUBLIC int mqttConnect(Mqtt *mq, RSocket *sock, int flags, MqttWaitFlags wait)
     if (!mq) {
         return R_ERR_BAD_ARGS;
     }
-    if (!sock) {
+    if (!sock || mq->freeing) {
         return R_ERR_BAD_ARGS;
     }
     flags = flags & ~(MQTT_CONNECT_RESERVED);
     mq->sock = sock;
     mq->connected = 0;
+    //  A partial packet belongs to the previous connection.
+    rFlushBuf(mq->buf);
 
     id = mq->id ? mq->id : "";
     mq->error = 0;
@@ -521,9 +577,7 @@ PUBLIC int mqttConnect(Mqtt *mq, RSocket *sock, int flags, MqttWaitFlags wait)
         }
         onConnected(mq);
     } else {
-        /*
-            Not waiting for the CONNACK: the connection is completed when it arrives
-         */
+        //  Not waiting for the CONNACK: the connection is completed when it arrives
         if (waitUntil(mq, msg, wait) < 0) {
             return R_ERR_CANT_CONNECT;
         }
@@ -538,7 +592,13 @@ static void onConnected(Mqtt *mq)
 {
     Ticks delay;
 
-    if (!mq || !mq->connected || mq->error) {
+    if (!mq) {
+        return;
+    }
+    //  This event has fired, so there is nothing left to stop
+    mq->connectEvent = 0;
+
+    if (!mq->connected || mq->error || mq->freeing) {
         return;
     }
     if (mq->keepAliveEvent) {
@@ -730,8 +790,12 @@ static int publish(Mqtt *mq, cvoid *buf, size_t bufsize, int qos, MqttWaitFlags 
     if (!mq->connected) {
         return R_ERR_NOT_CONNECTED;
     }
-    id = getId(mq);
-
+    if (mqttGetQueueCount(mq) >= mq->maxQueue) {
+        return R_ERR_TOO_MANY;
+    }
+    if ((id = getId(mq)) < 0) {
+        return R_ERR_CANT_COMPLETE;
+    }
     if (topic == NULL || *topic == '\0' || isspace((int) *topic) || slen(topic) > MQTT_MAX_TOPIC_SIZE) {
         return R_ERR_BAD_NULL;
     }
@@ -796,7 +860,12 @@ static int publish(Mqtt *mq, cvoid *buf, size_t bufsize, int qos, MqttWaitFlags 
 
         if (mq->throttle) {
             rTrace("mqtt", "Delay sending message for %lld ms", mq->throttle);
+            hold(mq);
             rSleep(mq->throttle);
+            if (!release(mq) || mq->freeing || mq->error) {
+                freeMsg(msg);
+                return R_ERR_CANT_COMPLETE;
+            }
         } else {
             rInfo("mqtt", "Throttling restrictions lifted");
         }
@@ -913,6 +982,7 @@ PUBLIC int mqttSubscribe(Mqtt *mq, MqttCallback callback, int maxQos, MqttWaitFl
     cchar     *master;
     char      topic[MQTT_MAX_TOPIC_SIZE];
     ssize     len;
+    int       rc;
 
     if (mq == 0) {
         rTrace("mqtt", "Subscribe on bad Mqtt object");
@@ -933,6 +1003,7 @@ PUBLIC int mqttSubscribe(Mqtt *mq, MqttCallback callback, int maxQos, MqttWaitFl
         rTrace("mqtt", "Bad subscribe topic \"%s\"", topic);
         return R_ERR_BAD_ARGS;
     }
+    tp = 0;
     if (callback) {
         if ((tp = allocTopic(mq, callback, topic, wait)) == 0) {
             return R_ERR_MEMORY;
@@ -943,7 +1014,12 @@ PUBLIC int mqttSubscribe(Mqtt *mq, MqttCallback callback, int maxQos, MqttWaitFl
             return 0;
         }
     }
-    return subscribe(mq, callback, maxQos, wait, topic);
+    rc = subscribe(mq, callback, maxQos, wait, topic);
+    //  A refused or failed subscription keeps no local record. It is already gone if unsubscribed meanwhile.
+    if (rc < 0 && tp && rRemoveItem(mq->topics, tp) >= 0) {
+        freeTopic(tp);
+    }
+    return rc;
 }
 
 static int subscribe(Mqtt *mq, MqttCallback callback, int maxQos, MqttWaitFlags wait, cchar *topic)
@@ -970,7 +1046,9 @@ static int subscribe(Mqtt *mq, MqttCallback callback, int maxQos, MqttWaitFlags 
     }
     hdr.length = 2 + (uint) rc + 1;
 
-    id = getId(mq);
+    if ((id = getId(mq)) < 0) {
+        return R_ERR_CANT_COMPLETE;
+    }
     if ((msg = allocMsg(mq, hdr.type, id, hdr.length)) == 0) {
         return R_ERR_MEMORY;
     }
@@ -1025,16 +1103,16 @@ PUBLIC int mqttUnsubscribeMaster(Mqtt *mq, cchar *topic, MqttWaitFlags wait)
     }
     hdr.type = MQTT_PACKET_UNSUB;
     hdr.flags = 2;
-    /*
-        Packet ID + string
-     */
+    //  Packet ID + string
     rc = getStringLen(topic);
     if (rc < 0) {
         return R_ERR_BAD_ARGS;
     }
     hdr.length = 2 + (uint) rc;
 
-    id = getId(mq);
+    if ((id = getId(mq)) < 0) {
+        return R_ERR_CANT_COMPLETE;
+    }
     if ((msg = allocMsg(mq, hdr.type, id, hdr.length)) == 0) {
         return R_ERR_MEMORY;
     }
@@ -1050,9 +1128,7 @@ PUBLIC int mqttUnsubscribeMaster(Mqtt *mq, cchar *topic, MqttWaitFlags wait)
     bp += packString(bp, topic);
     queueMsg(mq, msg, bp);
 
-    /*
-        If this was a master subscription, drop it and the local subscriptions it covered
-     */
+    //  If this was a master subscription, drop it and the local subscriptions it covered
     prefix = sclone(topic);
     trimMasterTopic(prefix);
     if ((index = rLookupStringItem(mq->masterTopics, prefix)) >= 0) {
@@ -1196,6 +1272,7 @@ static int pubComp(Mqtt *mq, int id)
 static int sendMsgs(Mqtt *mq)
 {
     MqttMsg *msg, *next;
+    RFiber  *fiber;
     Ticks   now;
     ssize   written;
     int     wait, rc, send, qos2 = 0;
@@ -1264,7 +1341,14 @@ static int sendMsgs(Mqtt *mq)
             return rc;
         }
         if (wait & MQTT_WAIT_SENT && msg->fiber) {
-            rResumeFiber(msg->fiber, 0);
+            /*
+                The resume is queued, not immediate. Clear the waiter so that a teardown before it
+                runs does not queue a second resume of the same fiber.
+             */
+            fiber = msg->fiber;
+            msg->fiber = NULL;
+            msg->wait &= ~MQTT_WAIT_SENT;
+            rResumeFiber(fiber, 0);
         }
     }
     return 0;
@@ -1316,7 +1400,7 @@ static int recvMsgs(Mqtt *mq)
     MqttRecv recv;
     RBuf     *buf;
     ssize    bytes;
-    size_t   space;
+    size_t   burst, space;
     int      consumed;
 
     if (!mq) {
@@ -1329,8 +1413,50 @@ static int recvMsgs(Mqtt *mq)
     if (!buf) {
         return R_ERR_BAD_ARGS;
     }
+    burst = 0;
     while (!mq->error) {
-        rResetBufIfEmpty(buf);
+        /*
+            Process every complete packet already buffered before reading again. Reading first
+            appends up to the free space for each packet consumed, so a stream of small packets
+            grows the buffer without bound.
+         */
+        if (rGetBufLength(buf) > 0) {
+            consumed = unpackResp(mq, &recv);
+            if (consumed < 0) {
+                return setError(mq, consumed, "Cannot unpack response");
+            }
+            if (consumed > 0) {
+                rAdjustBufStart(buf, consumed);
+                processRecvMsg(mq, &recv);
+                /*
+                    Charge each packet a minimum cost so that a stream of small packets yields too.
+                    processMqtt holds mq and refuses reentry while busy, so mq and its buffer
+                    survive the yield.
+                 */
+                burst += max((size_t) consumed, MQTT_RECV_PACKET_COST);
+                if (mq->deliveries >= MQTT_MAX_DELIVERIES) {
+                    //  Stop reading until subscribers catch up, so TCP flow control paces the broker
+                    if (mq->sock && mq->sock->wait) {
+                        rSetWaitMask(mq->sock->wait, mqttMsgsToSend(mq) ? R_WRITABLE : 0, 0);
+                    }
+                    mq->receiver = rGetFiber();
+                    rYieldFiber(0);
+                    burst = 0;
+                    if (mq->freeing || !mq->sock) {
+                        break;
+                    }
+                } else if (burst >= MQTT_RECV_BURST) {
+                    burst = 0;
+                    rSleep(0);
+                    if (mq->freeing || !mq->sock) {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        //  Move a partial packet to the start rather than growing past it. Flushes when empty.
+        rCompactBuf(buf);
         space = rGetBufSpace(buf);
         if (space < MQTT_BUF_SIZE) {
             if (rGrowBuf(buf, MQTT_BUF_SIZE) < 0) {
@@ -1347,7 +1473,12 @@ static int recvMsgs(Mqtt *mq)
         if (bytes < 0) {
             return setError(mq, R_ERR_NETWORK, "Cannot read from socket, errno %d", rGetOsError());
         }
-        if (bytes == 0 && rGetBufLength(buf) == 0) {
+        if (bytes == 0) {
+            /*
+                The socket is drained. An edge-triggered notifier does not report bytes that were
+                already queued, so the loop must read until it empties rather than wait on a
+                partial packet.
+             */
             break;
         }
         rDebug("mqtt", "Read %zd bytes from mqtt", bytes);
@@ -1355,20 +1486,7 @@ static int recvMsgs(Mqtt *mq)
         //  A null helps debugging. Not required as dataSize determines data length.
         //  Must precede the unpack: MqttRecv holds pointers into this buffer.
         rAddNullToBuf(buf);
-
         mq->lastActivity = rGetTicks();
-
-        consumed = unpackResp(mq, &recv);
-        if (consumed < 0) {
-            return setError(mq, consumed, "Cannot unpack response");
-        }
-        if (consumed == 0) {
-            //  Wait for the rest of the data
-            return 0;
-        }
-        rAdjustBufStart(buf, consumed);
-
-        processRecvMsg(mq, &recv);
     }
     return mq->error;
 }
@@ -1379,6 +1497,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
     MqttRecv  *arg;
     MqttTopic *tp;
     RFiber    *fiber;
+    char      topicBuf[MQTT_MAX_TOPIC_SIZE + 1], *topic, *saved;
     int       rc, result, wait;
 
     if (!mq || !rp) {
@@ -1393,7 +1512,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
 
     switch (rp->hdr.type) {
     case MQTT_PACKET_CONN_ACK:
-        msg = findMsgByType(mq, MQTT_PACKET_CONNECT);
+        msg = findSent(mq, MQTT_PACKET_CONNECT, -1);
         if (msg == NULL) {
             rc = setError(mq, R_ERR_BAD_ACK, "Cannot find connect message to acknowledge");
             break;
@@ -1404,7 +1523,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
             mq->connected = 1;
             if (!(wait & MQTT_WAIT_ACK)) {
                 //  Nobody is waiting for the CONNACK: complete the connection from here
-                rStartEvent((REventProc) onConnected, mq, 0);
+                mq->connectEvent = rStartEvent((REventProc) onConnected, mq, 0);
             }
         } else {
             mq->connected = 0;
@@ -1435,6 +1554,10 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
             if (findMsg(mq, MQTT_PACKET_PUB_REC, rp->id) != NULL) {
                 break;
             }
+            if (countMsgs(mq, MQTT_PACKET_PUB_REC) >= MQTT_MAX_INFLIGHT) {
+                rc = setError(mq, R_ERR_TOO_MANY, "Too many unreleased QoS 2 messages");
+                break;
+            }
             rc = pubRec(mq, rp->id);
             if (rc != 0) {
                 setError(mq, rc, "Cannot send rec for message");
@@ -1454,8 +1577,20 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
             rp->mq = mq;
             rp->matched = tp;
             if (tp->wait & MQTT_WAIT_FAST) {
-                // NOTE: rp->data is not null terminated
+                /*
+                    In the receive buffer the topic is followed by the packet id or payload, so give the
+                    callback a terminated copy. NOTE: rp->data is not null terminated.
+                 */
+                topic = rp->topicSize < sizeof(topicBuf) ? topicBuf : rAlloc(rp->topicSize + 1);
+                memcpy(topic, rp->topic, rp->topicSize);
+                topic[rp->topicSize] = '\0';
+                saved = rp->topic;
+                rp->topic = topic;
                 (rp->matched->callback)(rp);
+                rp->topic = saved;
+                if (topic != topicBuf) {
+                    rFree(topic);
+                }
             } else {
                 /*
                     Copy the receive message which is on the stack to an arg block so that it can be passed
@@ -1464,6 +1599,11 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
                  */
                 arg = rAllocType(MqttRecv);
                 memcpy(arg, rp, sizeof(MqttRecv));
+                //  Delivery runs after mq->buf may have been compacted or grown: keep no pointers into it
+                arg->start = 0;
+                arg->codes = 0;
+                arg->numCodes = 0;
+                arg->matched = 0;
                 arg->topic = rAlloc(rp->topicSize + 1);
                 sncopy(arg->topic, rp->topicSize + 1, (char*) rp->topic, rp->topicSize);
                 if (rp->dataSize > 0) {
@@ -1477,16 +1617,20 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
                 } else {
                     arg->data = 0;
                 }
+                /*
+                    Deliver via the event queue, which allocates a fiber when one is free. Allocating
+                    here would exhaust the fiber pool on a burst of packets.
+                 */
                 mq->fiberCount++;
+                mq->deliveries++;
                 hold(mq);
-                fiber = rAllocFiber("incoming-mqtt", (RFiberProc) incomingMsg, arg);
-                rStartFiber(fiber, 0);
+                rStartEvent((REventProc) incomingMsg, arg, 0);
             }
         }
         break;
 
     case MQTT_PACKET_PUB_ACK:
-        msg = findMsg(mq, MQTT_PACKET_PUBLISH, rp->id);
+        msg = findSent(mq, MQTT_PACKET_PUBLISH, rp->id);
         if (msg == NULL) {
             rc = setError(mq, R_ERR_BAD_ACK, "Ack received for unknown pubAck");
             break;
@@ -1505,7 +1649,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
         if (findMsg(mq, MQTT_PACKET_PUB_REL, rp->id) != NULL) {
             break;
         }
-        msg = findMsg(mq, MQTT_PACKET_PUBLISH, rp->id);
+        msg = findSent(mq, MQTT_PACKET_PUBLISH, rp->id);
         if (msg == NULL) {
             rc = setError(mq, R_ERR_BAD_ACK, "Unknown ack for pubRec message");
             break;
@@ -1535,7 +1679,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
         break;
 
     case MQTT_PACKET_PUB_COMP:
-        msg = findMsg(mq, MQTT_PACKET_PUB_REL, rp->id);
+        msg = findSent(mq, MQTT_PACKET_PUB_REL, rp->id);
         if (msg == NULL) {
             rc = setError(mq, R_ERR_BAD_ACK, "Unknown ack for pubComp message");
             break;
@@ -1551,7 +1695,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
         break;
 
     case MQTT_PACKET_SUB_ACK:
-        msg = findMsg(mq, MQTT_PACKET_SUB, rp->id);
+        msg = findSent(mq, MQTT_PACKET_SUB, rp->id);
         if (msg == NULL) {
             setError(mq, R_ERR_BAD_ACK, "Unknown ack for subAck message");
             break;
@@ -1575,7 +1719,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
         break;
 
     case MQTT_PACKET_UNSUB_ACK:
-        msg = findMsg(mq, MQTT_PACKET_UNSUB, rp->id);
+        msg = findSent(mq, MQTT_PACKET_UNSUB, rp->id);
         if (msg == NULL) {
             rc = setError(mq, R_ERR_BAD_ACK, "Unknown ack for unsubAck message");
         } else {
@@ -1589,7 +1733,7 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
         break;
 
     case MQTT_PACKET_PING_ACK:
-        msg = findMsgByType(mq, MQTT_PACKET_PING);
+        msg = findSent(mq, MQTT_PACKET_PING, -1);
         if (msg == NULL) {
             rc = setError(mq, R_ERR_BAD_ACK, "Unknown ack for pingResp message");
         } else {
@@ -1614,15 +1758,19 @@ static int processRecvMsg(Mqtt *mq, MqttRecv *rp)
  */
 static void incomingMsg(MqttRecv *rp)
 {
-    Mqtt *mq;
+    Mqtt   *mq;
+    RFiber *fiber;
 
     if (!rp || !rp->mq) {
         return;
     }
     mq = rp->mq;
 
-    // Do not deliver to a client freed by application code.
-    if (!mq->freeing) {
+    /*
+        Do not deliver to a client freed by application code. Resolve the subscription again: the one
+        matched on receipt may have been unsubscribed and freed while this delivery was queued.
+     */
+    if (!mq->freeing && (rp->matched = getTopic(mq, rp)) != 0 && rp->matched->callback) {
         (rp->matched->callback)(rp);
     }
     //  This was allocated in processRecvMsg
@@ -1630,6 +1778,12 @@ static void incomingMsg(MqttRecv *rp)
     rFree(rp->data);
     rFree(rp);
     mq->fiberCount--;
+    mq->deliveries--;
+    if (mq->receiver && (mq->deliveries <= MQTT_MAX_DELIVERIES / 2 || mq->freeing)) {
+        fiber = mq->receiver;
+        mq->receiver = 0;
+        rResumeFiber(fiber, 0);
+    }
     release(mq);
 }
 
@@ -1968,7 +2122,8 @@ static int unpackPublish(Mqtt *mq, MqttRecv *rp, cuchar *bp)
     if (rp->qos > 2) {
         return setError(mq, R_ERR_BAD_RESPONSE, "Bad QoS in received message");
     }
-    if (rp->hdr.length < 4) {
+    //  Topic length and at least one topic byte. The payload may be empty (MQTT 3.1.1 3.3.3).
+    if (rp->hdr.length < 3) {
         return setError(mq, R_ERR_BAD_RESPONSE, "Bad received message length");
     }
     topicSize = unpackUint16(bp);
@@ -2124,6 +2279,10 @@ static int unpackResp(Mqtt *mq, MqttRecv *rp)
         rc = unpackUnsubAck(mq, rp, bp);
         break;
     case MQTT_PACKET_PING_ACK:
+        //  MQTT 3.1.1 3.13.1: PINGRESP has no variable header and no payload
+        if (rp->hdr.length != 0) {
+            return setError(mq, R_ERR_BAD_RESPONSE, "Bad ping response length");
+        }
         return rc;
     default:
         return setError(mq, R_ERR_BAD_RESPONSE, "Bad response");
@@ -2274,7 +2433,9 @@ static void queueMsg(Mqtt *mq, MqttMsg *msg, uchar *end)
     if (end) {
         msg->end = end;
     }
-    rSetWaitMask(mq->sock->wait, R_IO, rGetTicks() + MQTT_WAIT_TIMEOUT);
+    if (mq->sock && mq->sock->wait) {
+        rSetWaitMask(mq->sock->wait, R_IO, rGetTicks() + MQTT_WAIT_TIMEOUT);
+    }
 }
 
 static void dequeueMsg(Mqtt *mq, MqttMsg *msg)
@@ -2341,7 +2502,10 @@ static MqttMsg *findMsg(Mqtt *mq, MqttPacketType type, int id)
     return 0;
 }
 
-static MqttMsg *findMsgByType(Mqtt *mq, MqttPacketType type)
+/*
+    Find a message that has been fully sent and awaits its acknowledgement. An id of -1 matches any.
+ */
+static MqttMsg *findSent(Mqtt *mq, MqttPacketType type, int id)
 {
     MqttMsg *msg;
 
@@ -2349,11 +2513,25 @@ static MqttMsg *findMsgByType(Mqtt *mq, MqttPacketType type)
         return NULL;
     }
     for (msg = mq->head.next; msg != &mq->head; msg = msg->next) {
-        if (msg->type == type && msg->state != MQTT_COMPLETE) {
+        if (msg->type == type && msg->state == MQTT_AWAITING_ACK && (id < 0 || id == msg->id)) {
             return msg;
         }
     }
     return 0;
+}
+
+static int countMsgs(Mqtt *mq, MqttPacketType type)
+{
+    MqttMsg *msg;
+    int     count;
+
+    count = 0;
+    for (msg = mq->head.next; msg != &mq->head; msg = msg->next) {
+        if (msg->type == type) {
+            count++;
+        }
+    }
+    return count;
 }
 
 PUBLIC int mqttSetWill(Mqtt *mq, cchar *topic, cvoid *msg, size_t size)
@@ -2395,17 +2573,25 @@ static void setState(Mqtt *mq, MqttMsg *msg, int state)
 static int setError(Mqtt *mq, int error, cchar *fmt, ...)
 {
     va_list ap;
+    char    *msg;
 
     va_start(ap, fmt);
+    msg = sfmtv(fmt, ap);
+    va_end(ap);
+
     mq->error = error;
-    mq->errorMsg = sfmtv(fmt, ap);
     if (error != R_ERR_NETWORK) {
-        rTrace("mqtt", "Mqtt error %d: %s. Closing socket.", mq->error, mq->errorMsg);
+        rTrace("mqtt", "Mqtt error %d: %s. Closing socket.", error, msg);
+    }
+    if (mq->errorMsg) {
+        //  Keep the first message: it names the root cause and the later ones are consequences
+        rFree(msg);
+    } else {
+        mq->errorMsg = msg;
     }
     if (mq->sock) {
         rDisconnectSocket(mq->sock);
     }
-    va_end(ap);
     return error;
 }
 
@@ -2425,7 +2611,14 @@ PUBLIC cchar *mqttGetError(Mqtt *mq)
     if (!mq) {
         return NULL;
     }
-    return rGetError(mq->error);
+    /*
+        The recorded message names the root cause. Fall back to the error code for an error set
+        without one, such as the code that marks the instance dead during teardown.
+     */
+    if (mq->errorMsg) {
+        return mq->errorMsg;
+    }
+    return mq->error ? rGetError(mq->error) : "";
 }
 
 static int getStringLen(cchar *s)
@@ -2451,6 +2644,14 @@ PUBLIC void mqttSetMessageSize(Mqtt *mq, size_t size)
         return;
     }
     mq->maxMessage = size;
+}
+
+PUBLIC void mqttSetMaxQueue(Mqtt *mq, int count)
+{
+    if (!mq || count <= 0) {
+        return;
+    }
+    mq->maxQueue = count;
 }
 
 PUBLIC void mqttSetKeepAlive(Mqtt *mq, Ticks keepAlive)

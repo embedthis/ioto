@@ -291,9 +291,7 @@ static void testFilenameSanitization(void)
             Server should either:
             1. Sanitize and accept (201/204)
             2. Reject as invalid (400/403)
-            3. Refuse the name outright (404) - the deny-by-default filename policy answers 404
-               rather than 403 so it does not confirm what is there, and the traversal cases
-               normalize to a ".." segment, which that policy matches
+            3. Refuse the name outright (404) under the deny-by-default filename policy
             4. Client may reject malformed URL (status < 0)
          */
         ttrue(status == 201 || status == 204 || status == 400 || status == 403 || status == 404 || status < 0);

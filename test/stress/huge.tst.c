@@ -1,14 +1,8 @@
 /*
     huge.tst.c - Transfer a file larger than 4 GB and verify the byte count and the advertised length
 
-    The suite's only exercise of a response beyond the 32-bit range, which is where a truncated
-    length or offset shows up. The advertised Content-Length must survive that boundary intact: a
-    truncated one desynchronises the connection, because the peer stops reading at the advertised
-    count and takes the rest of the body for the next response. The body is streamed and counted
-    rather than buffered.
-
-    agent-prep.sh generates state/site/huge.txt at this depth and not below, and reuses one of the
-    right size from an earlier run. Generating it costs more than the transfer it feeds.
+    Exercises a response beyond the 32-bit range. A truncated Content-Length desynchronises the
+    connection. The body is streamed and counted. agent-prep.sh generates the file at this depth only.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

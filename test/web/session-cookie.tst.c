@@ -1,14 +1,8 @@
 /*
     session-cookie.tst.c - Login replaces the session cookie; logout deletes it
 
-    webCreateSession destroyed the old session first, and that emitted a clearing Set-Cookie for the
-    same name as the replacement written immediately after. Same-named response headers do not reach
-    the wire in insertion order, so the clear arrived last and won: the client was logged out while
-    the server kept an authenticated session nothing could reach or evict. Repeating the flow filled
-    the session table and every login then failed with 429.
-
-    The clearing cookie was also not a deletion - a zero lifespan selected the configured session
-    timeout - so it persisted an empty value for the whole session lifetime.
+    A login must emit only the replacement cookie, and must not leak the old session. Logout must
+    delete the cookie rather than store an empty value.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -90,9 +84,7 @@ static void testLoginOnAHeldCookie(void)
 }
 
 /*
-    Each login replaced the session but leaked the old one, which is authenticated and so is never
-    evicted and not pruned until the session timeout. Six logins over a three-slot table used to end
-    in 429 for everyone.
+    Repeated logins must not leak authenticated sessions: six logins over a three-slot table succeed.
  */
 static void testRepeatedLoginsDoNotLeakSlots(void)
 {

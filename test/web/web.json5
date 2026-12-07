@@ -136,6 +136,8 @@
             buffer: '64K',
             body: '100K',
             connections: '100',
+            //  Tests drive many connections from one loopback address
+            connectionsPerClient: 0,
             digest: '1000',
             header: '10K',
             sessions: '200',
@@ -160,14 +162,15 @@
             { match: '/digest/', authType: 'digest', role: 'user', handler: 'file' },
             { match: '/digest-md5/', authType: 'digest', algorithm: 'MD5', role: 'user', handler: 'file' },
             { match: '/admin/', authType: 'digest', role: 'admin', handler: 'file' },
+            //  Digest trim into another Digest route: the credentials are verified once
+            { match: '/dtrim/', trim: '/dtrim', authType: 'digest', role: 'user', handler: 'file' },
 
             //  Guards site/Restricted: the route spelling and the on-disk spelling differ on purpose
             { match: '/restricted/', authType: 'digest', role: 'admin', handler: 'file' },
 
             /*
-                A role-bearing route that also configures caching, as the reference documentation
-                suggests for static assets. This is the combination that made a 401 challenge and
-                an authenticated body publicly cacheable for a day.
+                A role-bearing route that also configures caching. Challenges and authenticated
+                bodies must not be publicly cacheable.
              */
             {
                 match: '/cached-admin/',
@@ -183,7 +186,8 @@
             { match: '/test/admin/', handler: 'action', role: 'admin' },
             { match: '/test/session/', handler: 'action' },
             { match: '/test/xsrf/', handler: 'action', xsrf: true },
-            { match: '/test/', handler: 'action' },
+            { match: '/test/ws', handler: 'action', webSockets: true },
+            { match: '/test/', handler: 'action', upload: true },
 
             // Upload data goes to site/upload
             { match: '/upload/', methods: ['DELETE', 'GET', 'PUT'] },
@@ -193,7 +197,7 @@
             { match: '/pubf/', trim: '/pubf', handler: 'file' },
 
             { match: '/stream/', trim: '/stream', stream: true, handler: 'action' },
-            { match: '/ws/', methods: ['GET'], handler: 'action' },
+            { match: '/ws/', methods: ['GET'], handler: 'action', webSockets: true },
 
             { match: '/trace/', methods: ['DELETE', 'GET', 'OPTIONS', 'POST', 'PUT', 'TRACE'], trim: '/trace' },
 

@@ -4,6 +4,8 @@
             gcc: {
                 flags: [
                     '-Wformat', '-Wformat-security', '-Wsign-compare', '-Wsign-conversion',
+                    //  ASan+UBSan profile: enable with a library built the same way. Keep this exact text
+                    // '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                     '-I../include', '-L../build/bin',
                     '-Wl,-rpath,${CONFIGDIR}/../build/bin',
                     //  The TLS defines and libraries of the provider projects/gmake2 builds libioto with
@@ -33,9 +35,8 @@
             PATH: '../build/bin:../bin:${PATH}',
         },
         windows: {
-            //  The OpenSSL install root and its bin/. r/test/prep.sh drives the openssl command to
-            //  build the TLS certificate matrix, and the Windows installer puts openssl.exe under
-            //  bin/ while the DLLs sit in the root, so both are needed.
+            //  The OpenSSL root holds the DLLs and bin/ holds openssl.exe, which r/test/prep.sh runs
+            //  to build the TLS certificate matrix.
             PATH: '../build/bin;../bin;C:/Program Files/OpenSSL/bin;C:/Program Files/OpenSSL;${USERPROFILE}/vcpkg/installed/${ARCH}-windows/bin;${PATH}',
         },
     },

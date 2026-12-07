@@ -2,16 +2,8 @@
 #
 #   agent-setup.sh - Start the agent for a scenario group and hold it open until TestMe stops it
 #
-#   Runs with the group directory as the working directory, after agent-prep.sh has built state/.
-#   The agent's default state directory is "state" under its working directory, so it needs no
-#   arguments: it reads state/config/ioto.json5 and web.json5 from there.
-#
-#   Unlike test/web/setup.sh this never adopts a server that is already answering. The soak
-#   measures one process across one interval, and a server that had already served something
-#   would start from an unknown baseline. Something already on the port is an error.
-#
-#   The pid is written to .pidfile for the tests, which sample the process by pid and never by
-#   name: a name match reaches every ioto-unit on the machine, including another worktree's.
+#   Runs in the group directory after agent-prep.sh. Never adopts a running server: the soak needs a known
+#   baseline. The pid goes to .pidfile so tests sample this process, not every ioto-unit by name.
 #
 set -m
 
@@ -25,18 +17,14 @@ if [ -z "$ENDPOINT" ] ; then
 fi
 
 #
-#   A server is one that answers 200 for the healthcheck document. The status is tested rather
-#   than curl's exit code: -f would also fail on a body that did not arrive, and a body can be
-#   withheld by the environment (a sandbox that refuses sendfile) when the server is fine.
+#   Test the status, not curl's exit code: a sandbox that refuses sendfile can withhold the body.
 #
 probe() {
     [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "${ENDPOINT}/${PROBE}" 2>/dev/null)" = "200" ]
 }
 
 #
-#   Free the port if a previous run of this directory left its agent behind. The pid was recorded
-#   here when it started, so signal that pid and nothing else, and only after ps confirms it is
-#   still an ioto-unit rather than a recycled pid belonging to something unrelated.
+#   Kill a stale agent from a previous run, only if its pid still belongs to ioto-unit.
 #
 if [ -f "$PIDFILE" ] ; then
     STALE=$(cat "$PIDFILE" 2>/dev/null)
@@ -65,12 +53,8 @@ PID=$!
 echo "$PID" > "$PIDFILE"
 
 #
-#   SIGTERM first so the agent closes its database cleanly; SIGKILL only if it lingers.
-#
-#   Installed the moment the agent exists, before the readiness wait below. TestMe stops this
-#   script with SIGTERM as soon as its own healthcheck passes and the tests finish, which at
-#   depth 0 is within a second - so a trap installed after the wait can be too late, and the
-#   agent it should have stopped outlives the run holding the port.
+#   SIGTERM first so the database closes cleanly. Installed before the readiness wait because TestMe may
+#   stop this script within a second.
 #
 stopAgent() {
     kill -TERM "$PID" 2>/dev/null
@@ -86,10 +70,7 @@ stopAgent() {
 trap 'stopAgent; exit 0' SIGINT SIGTERM SIGQUIT
 trap stopAgent EXIT
 
-#
-#   Wait for the agent to answer before returning, so tests cannot race the startup. Opening the
-#   database and loading the schema takes longer than the web command's start, hence the budget.
-#
+# Wait for the agent to answer so tests cannot race the startup
 for i in $(seq 1 100) ; do
     if probe ; then
         break

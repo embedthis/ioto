@@ -1,10 +1,7 @@
 /*
     upload-errors.tst.c - Malformed multipart uploads
 
-    Each request here is a multipart body a client library would never produce: a missing
-    boundary parameter, a part with no name, junk after a boundary, a body that ends inside the
-    part headers, a form field larger than the parser will buffer, and a field with no data at
-    all. Each must be refused with a client error, promptly, and never crash or stall the server.
+    Each malformed body must be refused with a client error, promptly, without crashing or stalling.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -33,13 +30,8 @@ static int upload(cchar *headers, cchar *body, char *buf, size_t size)
     int   status;
 
     /*
-        One write, not two. A request the server refuses on its headers is answered and the
-        connection closed while a second write is still in flight, and on Windows that write to a
-        closed socket produces an RST which discards the buffered response - so the status arrives
-        as 0 rather than the refusal being tested. Sending the whole request at once removes the
-        race. The server's missing lingering close is web issue 60.
-
-        Built on the heap: one case here sends a 70KB field deliberately, so no fixed buffer will do.
+        One write, not two: on Windows a second write to a closed socket produces an RST that
+        discards the response. Heap built because one case sends a 70KB field.
      */
     req = sfmt(REQUEST "%sContent-Length: %d\r\n\r\n%s", headers, (int) slen(body), body);
     segments[0] = req;
@@ -115,7 +107,7 @@ static void testFormFieldTooBig(void)
     scopy(&body[headLen + valueLen], tailLen + 1, tail);
 
     status = upload(MULTIPART, body, buf, sizeof(buf));
-    teqi(status, 414, "A form field larger than the buffer limit must be refused");
+    teqi(status, 413, "A form field larger than the buffer limit must be refused");
     rFree(body);
 }
 

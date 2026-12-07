@@ -45,7 +45,9 @@ static void testKeys(Db *db)
     tmatch(value, "guest");
 }
 
-/* Simulate a legacy record whose stored type disagrees with its key prefix. */
+/*
+    Simulate a legacy record whose stored type disagrees with its key prefix
+ */
 static void testStoredModel(Db *db)
 {
     CDbItem *item;

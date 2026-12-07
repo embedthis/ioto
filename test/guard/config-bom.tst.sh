@@ -2,10 +2,8 @@
 #
 #   config-bom.tst.sh - No configuration file the build writes or ships starts with a byte order mark
 #
-#   The JSON5 parser rejects a leading UTF-8 BOM, so an app whose state/config/schema.json5 carries
-#   one cannot open its database and exits at startup. Windows PowerShell's "Out-File -Encoding
-#   utf8" writes exactly that, which is how bin/prepare.ps1 once broke every app on Windows. On
-#   Windows CI this checks the files make.bat actually produced; elsewhere it checks bin/prepare's.
+#   The JSON5 parser rejects a leading UTF-8 BOM, and PowerShell "Out-File -Encoding utf8" writes one.
+#   On Windows CI this checks the files make.bat produced; elsewhere those bin/prepare produced.
 #
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

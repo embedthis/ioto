@@ -363,9 +363,7 @@ static void virtualAlloc()
     ptr = rAllocVirt(size);
     tnotnull(ptr);
 
-    /*
-        Write both ends and the middle, then read them back: a partial mapping would fault.
-     */
+    //  Write both ends and the middle, then read them back: a partial mapping would fault.
     ptr[0] = 'a';
     ptr[size / 2] = 'b';
     ptr[size - 1] = 'c';
@@ -378,9 +376,7 @@ static void virtualAlloc()
 
     rFreeVirt(ptr, size);
 
-    /*
-        Freeing nothing is safe, which is what lets a failed allocation share the cleanup path.
-     */
+    //  Freeing nothing is safe, which is what lets a failed allocation share the cleanup path.
     rFreeVirt(NULL, size);
 }
 

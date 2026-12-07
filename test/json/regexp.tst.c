@@ -64,7 +64,7 @@ static void jsonRegExpDialect()
     ttrue(jsonParse("{\"re\": /ab+c/}", JSON_STRICT_PARSE) == 0);
     ttrue(jsonParse("[/x/]", JSON_STRICT_PARSE) == 0);
 
-    //  An unterminated regexp swallowing structure no longer yields two top level values
+    //  An unterminated regexp swallowing structure does not yield two top level values
     obj = parse("[1,,/][1,,/]");
     ttrue(obj != 0);
     s = jsonToString(obj, 0, 0, JSON_JSON);

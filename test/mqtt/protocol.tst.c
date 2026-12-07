@@ -29,6 +29,10 @@ static size_t     lastDataSize;
 static int        lastQos;
 static int        lastRetain;
 static int        lastDup;
+static size_t     fastTopicLen;
+static char       fastTopic[64];
+static int        startSeen;
+static RSocket    *sockEarly;
 
 /************************************ Code ************************************/
 
@@ -55,6 +59,21 @@ static void onMessage(const MqttRecv *rp)
     lastDup = rp->dup;
 }
 
+static void onFast(const MqttRecv *rp)
+{
+    received++;
+    scopy(fastTopic, sizeof(fastTopic), rp->topic);
+    fastTopicLen = rp->topicSize;
+}
+
+static void onStart(const MqttRecv *rp)
+{
+    received++;
+    if (rp->start) {
+        startSeen++;
+    }
+}
+
 static void resetState(void)
 {
     memset(events, 0, sizeof(events));
@@ -63,6 +82,9 @@ static void resetState(void)
     lastData[0] = '\0';
     lastDataSize = 0;
     lastQos = lastRetain = lastDup = 0;
+    fastTopic[0] = '\0';
+    fastTopicLen = 0;
+    startSeen = 0;
     fbClearPackets(fb);
 }
 
@@ -271,6 +293,7 @@ static void testMalformedPackets(void)
         { "suback length", { 0x90, 0x02, 0x00, 0x01 }, 4, R_ERR_BAD_RESPONSE },
         { "unsuback length", { 0xB0, 0x03, 0x00, 0x01, 0x00 }, 5, R_ERR_BAD_RESPONSE },
         { "publish short", { 0x30, 0x02, 0x00, 0x00 }, 4, R_ERR_BAD_RESPONSE },
+        //  A topic length, and a QoS 1 packet ID, past the packet end
         { "publish topic overflow", { 0x30, 0x04, 0x00, 0x09, 'a', 'b' }, 6, R_ERR_BAD_RESPONSE },
         { "publish qos1 no id", { 0x32, 0x04, 0x00, 0x02, 'a', 'b' }, 6, R_ERR_BAD_RESPONSE },
         { "publish qos3", { 0x36, 0x06, 0x00, 0x01, 'a', 0x00, 0x01, 'x' }, 8, R_ERR_BAD_RESPONSE },
@@ -286,6 +309,8 @@ static void testMalformedPackets(void)
         { "suback unknown", { 0x90, 0x03, 0x00, 0x63, 0x01 }, 5, R_ERR_BAD_ACK },
         { "unsuback unknown", { 0xB0, 0x02, 0x00, 0x63 }, 4, R_ERR_BAD_ACK },
         { "pingresp unknown", { 0xD0, 0x00 }, 2, R_ERR_BAD_ACK },
+        //  MQTT 3.1.1 3.13.1: PINGRESP carries no payload, so the framing check fires first
+        { "pingresp length", { 0xD0, 0x02, 0x00, 0x01 }, 4, R_ERR_BAD_RESPONSE },
     };
     RSocket *sock;
     Mqtt    *mq;
@@ -610,12 +635,23 @@ static void testSubackFailure(void)
     Mqtt    *mq;
     int     rc;
 
+    int     i;
+
     mq = openClient("proto-suback", &sock);
     fb->subackCode = MQTT_SUBACK_FAILURE;
-    rc = mqttSubscribe(mq, onMessage, 1, MQTT_WAIT_ACK, "deny/x");
-    ttrue(rc < 0);
+    //  Retrying a refused subscription keeps no local record
+    for (i = 0; i < 10; i++) {
+        rc = mqttSubscribe(mq, onMessage, 1, MQTT_WAIT_ACK, "deny/x");
+        ttrue(rc < 0);
+    }
+    teq(rGetListLength(mq->topics), 0);
     fb->subackCode = MQTT_SUBACK_SUCCESS_MAX_QOS_1;
     teq(mq->error, 0);
+
+    //  The refused filter does not dispatch
+    fbPublish(fb, "deny/x", "x", 1, 0, 0, 0);
+    rSleep(100);
+    teq(received, 0);
     ttrue(mqttIsConnected(mq));
     tcall(mqttPublish(mq, "x", 1, 1, MQTT_WAIT_ACK, "still/up"), 0);
     teq(fbCount(fb, MQTT_PACKET_PUBLISH), 1);
@@ -715,6 +751,116 @@ static void testMasterSubscription(void)
     closeClient(mq, sock);
 }
 
+/*
+    The shortest valid PUBLISH: a one byte topic and an empty payload (remaining length 3)
+ */
+static void testShortestPublish(void)
+{
+    static uchar pkt[] = { 0x30, 0x03, 0x00, 0x01, 'a' };
+    RSocket      *sock;
+    Mqtt         *mq;
+
+    mq = openClient("proto-shortest", &sock);
+    tcall(mqttSubscribe(mq, onMessage, 0, MQTT_WAIT_ACK, "a"), 0);
+    fbSend(fb, pkt, sizeof(pkt));
+    WAIT_UNTIL(received == 1, 2000);
+    teq(received, 1);
+    tmatch(lastTopic, "a");
+    teq((int) lastDataSize, 0);
+    teq(mq->error, 0);
+    ttrue(mqttIsConnected(mq));
+    closeClient(mq, sock);
+}
+
+static void testFastTopicTerminated(void)
+{
+    RSocket *sock;
+    Mqtt    *mq;
+
+    mq = openClient("proto-fast-topic", &sock);
+    tcall(mqttSubscribe(mq, onFast, 1, MQTT_WAIT_ACK | MQTT_WAIT_FAST, "f/#"), 0);
+
+    fbPublish(fb, "f/a", "/admin", 6, 0, 0, 0);
+    WAIT_UNTIL(received == 1, 2000);
+    teq(received, 1);
+    tmatch(fastTopic, "f/a");
+    teq((int) fastTopicLen, 3);
+
+    //  QoS 1: the packet id follows the topic
+    fbPublish(fb, "f/b", "z", 1, 1, 5, 0);
+    WAIT_UNTIL(received == 2, 2000);
+    tmatch(fastTopic, "f/b");
+    closeClient(mq, sock);
+}
+
+/*
+    A queued delivery holds no pointer into the receive buffer, which a following large packet
+    compacts and grows before the delivery runs
+ */
+static void testQueuedNoBufferPointers(void)
+{
+    RSocket *sock;
+    Mqtt    *mq;
+    uchar   *buf;
+    char    *payload;
+    size_t  len, big;
+
+    big = 12 * 1024;
+    mq = openClient("proto-queued-start", &sock);
+    tcall(mqttSubscribe(mq, onStart, 0, MQTT_WAIT_ACK, "a/b"), 0);
+
+    payload = rAlloc(big);
+    memset(payload, 'x', big);
+    buf = rAlloc(big + 256);
+    len = fbBuildPublish(buf, "a/b", "1", 1, 0, 0, 0);
+    len += fbBuildPublish(&buf[len], "a/b", payload, big, 0, 0, 0);
+    fbSend(fb, buf, len);
+
+    WAIT_UNTIL(received == 2, 3000);
+    teq(received, 2);
+    teq(startSeen, 0);
+    rFree(payload);
+    rFree(buf);
+    closeClient(mq, sock);
+}
+
+static int earlyAckDone;
+static int earlyAckRc;
+
+static void earlyAckConnector(void *arg)
+{
+    earlyAckRc = mqttConnect((Mqtt*) arg, sockEarly, 0, MQTT_WAIT_SENT);
+    earlyAckDone = 1;
+}
+
+/*
+    An acknowledgement that arrives before its message has been sent is a protocol error. It must not
+    complete the unsent message and leave an MQTT_WAIT_SENT waiter parked forever.
+ */
+static void testAckBeforeSend(void)
+{
+    Mqtt  *mq;
+    uchar connack[4] = { MQTT_PACKET_CONN_ACK << 4, 2, 0, 0 };
+
+    resetState();
+    earlyAckDone = 0;
+    earlyAckRc = 0;
+    fb->ackConnect = 0;
+    mq = mqttAlloc("proto-early-ack", eventProc);
+    sockEarly = fbConnect(fb);
+    fbSend(fb, connack, sizeof(connack));
+
+    tcall(rSpawnFiber("early-ack", earlyAckConnector, mq), 0);
+    WAIT_UNTIL(earlyAckDone, 2000);
+
+    ttrue(earlyAckDone);
+    ttrue(earlyAckRc < 0);
+    teq(mq->connected, 0);
+    teq(mq->fiberCount, 0);
+    closeClient(mq, sockEarly);
+    fb->ackConnect = 1;
+}
+
 static void fiberMain(void *data)
 {
     fb = fbOpen();
@@ -738,6 +884,10 @@ static void fiberMain(void *data)
     testServerClose();
     testUnsubscribe();
     testMasterSubscription();
+    testShortestPublish();
+    testFastTopicTerminated();
+    testQueuedNoBufferPointers();
+    testAckBeforeSend();
 
     fbClose(fb);
     rStop();

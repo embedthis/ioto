@@ -1,18 +1,10 @@
 /*
     regress.tst.c - Regression pins for shipped fixes
 
-    One place to see that a specific defect stays fixed. Most of these have a fuller pin in the
-    test file for their module - the value of gathering them here is that each one names the
-    defect and the commit, so a reviewer can check the list without reading nine files.
-
-    Every pin here MUST fail against the code before its fix - an assertion that would pass
-    either way belongs in its module's own test file, not here. All eight of the pins below were
-    verified that way: the fixes were stashed, the library rebuilt, and each condition observed
-    failing, then observed passing again once the fixes were restored.
-
-    directoryEnumeration is the exception and is marked as such: its fix is Windows-only and
-    already shipped, so on any other platform it guards the invariant rather than reproducing the
-    defect.
+    One place to see that specific defects stay fixed. Each pin must fail against the unfixed
+    code; an assertion that would pass either way belongs in its module's own test file.
+    directoryEnumeration is the exception: its defect was Windows-only, so elsewhere it guards
+    the invariant.
 
     The TestMe comparison macros expand their arguments twice, so every call with a side effect
     is bound to a local before it is asserted.
@@ -71,7 +63,7 @@ static void unsignedFormatSign()
 
 /*
     rGetHttpDate divided its argument by TPS and then passed the result to universalTime, which
-    divides by TPS itself. Every HTTP date it produced was a thousand times too small - a date in
+    divides by TPS itself. Every HTTP date it produced was a thousand times too small: a date in
     January 1970 for any real timestamp. rParseHttpDate returned seconds where its contract and
     its sibling rParseIsoDate return ticks. Full pin in edge.tst.c.
  */
@@ -80,16 +72,12 @@ static void httpDateUnits()
     char *cp;
     Time parsed;
 
-    /*
-        A timestamp from 2025, not from 1970.
-     */
+    //  A timestamp from 2025, not from 1970.
     cp = rGetHttpDate(1762810108000LL);
     tnotnull(cp);
     tmatch(cp, "Mon, 10 Nov 2025 21:28:28 GMT");
 
-    /*
-        And the round trip returns the same instant, not that instant divided by a thousand.
-     */
+    //  And the round trip returns the same instant, not that instant divided by a thousand.
     parsed = rParseHttpDate(cp);
     teqz(parsed, 1762810108000LL);
     rFree(cp);
@@ -114,9 +102,7 @@ static void sparseUintCeiling()
     rc = sparseUint("1", 10, 0, NULL, &value);
     teqi(rc, R_ERR_WONT_FIT);
 
-    /*
-        The value at the ceiling is still accepted.
-     */
+    //  The value at the ceiling is still accepted.
     rc = sparseUint("5", 10, 5, NULL, &value);
     teqi(rc, 0);
     teqz(value, 5);
@@ -126,7 +112,7 @@ static void sparseUintCeiling()
 /*
     sjoinbuf cast sncopy's signed return to size_t without testing it. A first copy that did not
     fit produced a huge length, which then formed an out of bounds &buf[len] and returned a
-    meaningless positive result - the shape that turns into a buffer overrun one call downstream.
+    meaningless positive result: the shape that turns into a buffer overrun one call downstream.
     Full pin in edge.tst.c.
  */
 static void joinBufferError()
@@ -137,9 +123,7 @@ static void joinBufferError()
     len = sjoinbuf(buf, sizeof(buf), "0123456789", "abcdef");
     teqz(len, R_ERR_WONT_FIT);
 
-    /*
-        Exactly filling the buffer still succeeds and reports the real length.
-     */
+    //  Exactly filling the buffer still succeeds and reports the real length.
     len = sjoinbuf(buf, sizeof(buf), "0123456789", "abcde");
     teqz(len, 15);
     tmatch(buf, "0123456789abcde");
@@ -185,9 +169,7 @@ static void caselessNullSymmetry()
     match = scaselessmatch(NULL, NULL);
     ttrue(match);
 
-    /*
-        The two families agree.
-     */
+    //  The two families agree.
     rc = scmp(NULL, NULL);
     teqi(rc, 0);
     match = smatch(NULL, NULL);
@@ -196,8 +178,8 @@ static void caselessNullSymmetry()
 
 
 /*
-    rRemoveName returned 0 for a null table or name - the same value it returns for a successful
-    removal - so the caller could not tell "removed" from "never asked". Full pin in null.tst.c.
+    rRemoveName returned 0 for a null table or name, the same value it returns for a successful
+    removal, so the caller could not tell "removed" from "never asked". Full pin in null.tst.c.
  */
 static void removeNameReturn()
 {
@@ -212,9 +194,7 @@ static void removeNameReturn()
     rc = rRemoveName(table, NULL);
     teqi(rc, R_ERR_BAD_ARGS);
 
-    /*
-        A real removal is still zero, and a name that is not there is still CANT_FIND.
-     */
+    //  A real removal is still zero, and a name that is not there is still CANT_FIND.
     rc = rRemoveName(table, "present");
     teqi(rc, 0);
     rc = rRemoveName(table, "absent");
@@ -232,7 +212,7 @@ static int countCallback(void *arg, cchar *path, int flags)
 
 
 /*
-    418f6d2: openDirList stored the FindFirstFile result in a local that was lost on return, and
+    openDirList stored the FindFirstFile result in a local that was lost on return, and
     getNextFile started from FindNextFile, so the first entry of every directory was skipped on
     Windows. The consequence is Windows-only but the invariant is not, and a count is the only
     thing that catches an off-by-one in an enumeration: the fixture below has a known number of
@@ -256,9 +236,7 @@ static void directoryEnumeration()
     teqi(rc, 5);
     teqi(walkCount, 5);
 
-    /*
-        And with a single entry, where losing the first loses everything.
-     */
+    //  And with a single entry, where losing the first loses everything.
     for (i = 1; i < 5; i++) {
         sfmtbuf(path, sizeof(path), "%s/entry-%d.dat", dir, i);
         unlink(path);
@@ -295,7 +273,7 @@ static void insertItemBound()
     A negative "*" width was negated, but negating INT_MIN is undefined and leaves the
     width negative. In outNum the "fill < 0" clamp then never fired; in outString the width was
     cast to size_t and became ~2^63. Either way the pad loop ran long enough to stall the whole
-    single-threaded event loop - 9 seconds for %d, unbounded for %s. The pin is the elapsed time:
+    single-threaded event loop: 9 seconds for %d, unbounded for %s. The pin is the elapsed time:
     both of these took minutes or never returned before the fix.
  */
 static void extremePadWidth()
@@ -399,8 +377,8 @@ static void floatExponentLength()
 }
 
 /*
-    rPutIntToBuf dereferenced a null buffer, and rAddIntName formatted into 16 bytes -
-    two short of INT64_MIN - so sitosbuf returned null and the name was silently stored as "".
+    rPutIntToBuf dereferenced a null buffer, and rAddIntName formatted into 16 bytes,
+    two short of INT64_MIN, so sitosbuf returned null and the name was silently stored as "".
  */
 static void nullAndWidthGuards()
 {
@@ -443,29 +421,15 @@ int main(void)
 }
 
 /*
-    Not pinned here, and why:
+    Pinned elsewhere:
 
-    rRunEvent relink                 - needs the event loop, so its pin lives in event.tst.c
-                                       where the fiber and loop are already running.
-    8c4cda9, CRL enforcement         - needs a revoked certificate and a live handshake, so it
-                                       is pinned in tls-verify.tst.c instead. test/prep.sh now
-                                       builds the revoked certificate and the two CRLs.
-    acbea21, peer verification       - pinned by tls-verify.tst.c, which shipped with the fix.
-    67c712a, printf wrapper          - PRINTF_ATTRIBUTE is a compile-time check. The pin is that
-    attribution                        the build stays warning-free, not a runtime assertion.
-    rFreeSocket reentrancy           - needs a fiber blocked in rWaitForIO on the socket being
-                                       freed. Reproducing it means driving the event loop from
-                                       two fibers; socket.tst.c is where that machinery lives.
-    TLS key and handshake states     - loadKey, handshake and rConfigTls all need a live
-                                       handshake. tls-verify.tst.c covers the observable
-                                       behaviour; the internal states here are not reachable
-                                       from a test without a malformed key or a peer that
-                                       aborts mid-handshake.
-    errno collision                  - the return values only differ on a socket error that is
-                                       neither EAGAIN nor ECONNRESET. Provoking one reliably
-                                       needs a peer under test control.
-    rSendFile deadline               - a signature change. The pin is that every caller passes a
-                                       deadline and the build stays clean.
+    rRunEvent relink                 event.tst.c, which runs the event loop
+    CRL enforcement                  tls-verify.tst.c, with certificates from prep.sh
+    Peer verification                tls-verify.tst.c
+    printf attribute                 compile-time: the build stays warning-free
+    rFreeSocket reentrancy           socket.tst.c, which drives the loop from two fibers
+    TLS key and handshake states     tls-verify.tst.c covers the observable behaviour
+    rSendFile deadline               compile-time: every caller passes a deadline
 
     Copyright (c) Michael O'Brien. All Rights Reserved.
     This is proprietary software and requires a commercial license from the author.

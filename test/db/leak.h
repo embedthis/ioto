@@ -12,7 +12,21 @@
 #include    "testme.h"
 #include    "r.h"
 
-#if defined(__APPLE__)
+/*
+    ASan replaces the platform allocator and quarantines freed memory, so use its own live-byte count
+ */
+#if defined(__has_feature)
+    #if __has_feature(address_sanitizer)
+        #define TEST_ASAN 1
+    #endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+    #define TEST_ASAN 1
+#endif
+
+#if TEST_ASAN
+    #include    <sanitizer/allocator_interface.h>
+#elif defined(__APPLE__)
     #include    <malloc/malloc.h>
     #include    <unistd.h>
 #elif defined(__linux__)
@@ -25,11 +39,14 @@ static bool leakCheckOk = 0;
 
 /************************************ Code ************************************/
 /*
-    Enable exact live-byte accounting before other work. May re-exec on macOS; return whether measurement is available.
+    Enable exact live-byte accounting before other work. May re-exec on macOS.
+    Return whether measurement is available.
  */
 static bool leakCheckInit(char **argv)
 {
-#if defined(__APPLE__)
+#if TEST_ASAN
+    leakCheckOk = 1;
+#elif defined(__APPLE__)
     cchar *nano;
 
     nano = getenv("MallocNanoZone");
@@ -62,7 +79,9 @@ static bool leakCheckEnabled(void)
  */
 static ssize leakBytesInUse(void)
 {
-#if defined(__APPLE__)
+#if TEST_ASAN
+    return (ssize) __sanitizer_get_current_allocated_bytes();
+#elif defined(__APPLE__)
     malloc_statistics_t stats;
 
     malloc_zone_statistics(NULL, &stats);

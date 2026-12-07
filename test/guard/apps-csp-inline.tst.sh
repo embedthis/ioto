@@ -2,16 +2,8 @@
 #
 #   apps-csp-inline.tst.sh - Shipped app pages must run under the Content-Security-Policy the app ships
 #
-#   apps/http/web.json5 sends "Content-Security-Policy: default-src 'self'", which forbids inline script
-#   and data: URIs. Every page of the apps/http site carried its login-state logic in an inline <script>,
-#   so a browser refused to run it and the shipped UI never showed the login state. An integrator fixing
-#   that by adding 'unsafe-inline' would also re-enable the innerHTML sinks those scripts wrote server
-#   data into.
-#
 #   Fails when an app whose web.json5 CSP lacks 'unsafe-inline' ships an inline <script>, an inline
-#   event handler attribute or a data: URI in its site, or assigns with innerHTML. The root is derived
-#   from this script's own location, and a run that checks no page fails, so the guard cannot pass by
-#   looking in the wrong place.
+#   event handler attribute or a data: URI, or assigns with innerHTML. A run that checks no page fails.
 #
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FAILED=0

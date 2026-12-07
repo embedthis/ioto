@@ -21,12 +21,12 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> RFiber,*</td><td><a href="#r_8h_1a67cb9237c4b1f25319c50e776166e779" class="nameRef">rAllocFiber</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *name, <a href="#r_8h_1acd4039811a4e67c7ef110876b509b8be" class="ref">RFiberProc</a> fn, <a href="osdep.html#osdep_8h_1a5272042f7e0f5c53e2fd4b49ff47d92d" class="ref">cvoid</a> *data)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate a fiber coroutine object.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> RHash,*</td><td><a href="#r_8h_1a86743366a886cd14502a135814aacaa1" class="nameRef">rAllocHash</a>(<a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size, int flags)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Create a hash table.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> RLock,*</td><td><a href="#r_8h_1ace1aa99dfe4b13df70070cd4f287a561" class="nameRef">rAllocLock</a>(void)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate a lock object.</td></tr>
-<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1a27d7e807b949f8f0c1620b959fd4ef11" class="nameRef">rAllocMem</a>(<a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate memory block - internal implementation.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1aee864d99b22bbaf500a55d03dde503d7" class="nameRef">rAllocMem</a>(<a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size),ME_MALLOC_ATTRIBUTE,ME_ALLOC_SIZE(1)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate memory block - internal implementation.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> RSocket,*</td><td><a href="#r_8h_1af4cec8d3709a50db861e850c2151afd6" class="nameRef">rAllocSocket</a>(void)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate a socket object.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1ada56b90bf48c8445872e097c3d33cc09" class="nameRef">rAllocType</a>(<a href="#r_8h_1a4d5d80eb50dbe31bd1c45a7607a222f6" class="ref">RType</a> type)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate an object of a given type.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1a45588f5221820d8e128232aab9cb9fa0" class="nameRef">rAllocVirt</a>(<a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate virtual memory.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> RWait,*</td><td><a href="#r_8h_1a931768414565f22a2bc748a45ed41f41" class="nameRef">rAllocWait</a>(int fd)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate a wait object for a file descriptor.</td></tr>
-<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1a5c0943636df404f0adc23af09e500947" class="nameRef">rAllocZero</a>(<a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate a zeroed memory block - internal implementation.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1ab53a5922ac1f6549fdaa5ecb74c3e86d" class="nameRef">rAllocZero</a>(<a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size),ME_MALLOC_ATTRIBUTE,ME_ALLOC_SIZE(1)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate a zeroed memory block - internal implementation.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a716ee6d70922510d433663743637fbea" class="nameRef">rBackupFile</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *path, int count)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Backup the given file.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> cchar,*</td><td><a href="#r_8h_1ab393b25f1ef0cf0c5f5a726e703b8311" class="nameRef">rBasename</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *path)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Return the basename (filename) portion of a filename.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a1ee5682992282644ea9f86d2b6fd0ac0" class="nameRef">rBreakpoint</a>(void)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Trigger a breakpoint.</td></tr>
@@ -92,6 +92,7 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> Socket</td><td><a href="#r_8h_1ab4b12fff7f437c19e7ccc0837c8de773" class="nameRef">rGetSocketHandle</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Get the socket file descriptor.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a088281233efef6173ff28884e28e6551" class="nameRef">rGetSocketLimit</a>(void)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Get the maximum number of active sockets allowed.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a912c9f955984318472d32aebaad74ea3" class="nameRef">rGetSocketPeer</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, char *ipbuf, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> ipbufLen, int *port)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Get the IP address and port of the connected peer of a socket.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> cchar,*</td><td><a href="#r_8h_1ad09e66e78e3a344ba432d1ca66d3ca85" class="nameRef">rGetSocketPeerAddress</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Get the peer address of an accepted socket.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> RWait,*</td><td><a href="#r_8h_1a919a9e748ca82402c8b12e70ea49f56c" class="nameRef">rGetSocketWait</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Get the socket wait handler.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a4bba5d382cad512b94fb175f3795acab" class="nameRef">rGetState</a>(void)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Get the current R state.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1a11ceff807560578401d8b762f5d178a3" class="nameRef">rGetTempFile</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *dir, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *prefix)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Get a temp filename.</td></tr>
@@ -124,6 +125,7 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1a9de0e46554dc4da11dc9488ca758f0ab" class="nameRef">rJoinFile</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *base, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *other)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Join file paths.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1ab1b1030fab2774898b54527713daedf1" class="nameRef">rJoinFileBuf</a>(char *buf, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> bufsize, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *base, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *other)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Join paths into a buffer.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1afae029196dcbd385702edb38df8fb135" class="nameRef">rLeave</a>(bool *access)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Leave a fiber critical section.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a8e3b218f29261f427e7cb63c4f7a6b18" class="nameRef">rLingerSocket</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> limit, <a href="osdep.html#osdep_8h_1a06650984137cfde185bac06dd2a4f355" class="ref">Ticks</a> deadline)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Close the sending side of a socket and discard input until the peer closes.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a8a536877ebfc576456b1493a8cd373a5" class="nameRef">rListenSocket</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *host, int port, <a href="#r_8h_1af324bdc33c3c712ac5c73c295cd6b79c" class="ref">RSocketProc</a> handler, void *arg)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Listen on a server socket for incoming connections.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a93f67e30bfd58c4c394ef17399fa8f8c" class="nameRef">rLock</a>(<a href="#struct_r_lock" class="ref">RLock</a> *lock)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Lock access.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> bool</td><td><a href="#r_8h_1a60ce3f229feb51fb1311bdc62d0acec2" class="nameRef">rLookupEvent</a>(<a href="#r_8h_1a1149ec39f6cdb2f2d68612836de380b5" class="ref">REvent</a> id)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Lookup an event ID.</td></tr>
@@ -134,7 +136,7 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> bool</td><td><a href="#r_8h_1a609be803fc704a4efe4134f32a286475" class="nameRef">rMatchFile</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *path, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *pattern)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Matach a file against a glob pattern.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1ab9514d00200d3b30f6145d2e91560cb2" class="nameRef">rMemcmp</a>(<a href="osdep.html#osdep_8h_1a5272042f7e0f5c53e2fd4b49ff47d92d" class="ref">cvoid</a> *s1, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> s1Len, <a href="osdep.html#osdep_8h_1a5272042f7e0f5c53e2fd4b49ff47d92d" class="ref">cvoid</a> *s2, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> s2Len)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Compare two blocks of memory.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> size_t</td><td><a href="#r_8h_1a7f06f9012bc66a84c238c0f85643e6bc" class="nameRef">rMemcpy</a>(void *dest, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> destMax, <a href="osdep.html#osdep_8h_1a5272042f7e0f5c53e2fd4b49ff47d92d" class="ref">cvoid</a> *src, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> nbytes)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Copy a block of memory.</td></tr>
-<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1a397f3f5e1a2378e7b520b98abc1f58af" class="nameRef">rMemdup</a>(<a href="osdep.html#osdep_8h_1a5272042f7e0f5c53e2fd4b49ff47d92d" class="ref">cvoid</a> *ptr, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Duplicate a block of memory.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1a750c50a9ee7e0782ca645930a7721f05" class="nameRef">rMemdup</a>(<a href="osdep.html#osdep_8h_1a5272042f7e0f5c53e2fd4b49ff47d92d" class="ref">cvoid</a> *ptr, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size),ME_MALLOC_ATTRIBUTE,ME_ALLOC_SIZE(2)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Duplicate a block of memory.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a9fd35853f606784a53b3250d34ba0214" class="nameRef">rMemoryBarrier</a>(void)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Perform a memory barrier where all queued writes are flushed to memory.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a599f46bda949bc93bce9800633834720" class="nameRef">rOpenTempFile</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *dir, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *prefix, char **path)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Create and open a temp file.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> Time</td><td><a href="#r_8h_1a471d03f1ff42f20f9305bccc79896239" class="nameRef">rParseHttpDate</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *value)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Parse an HTTP date string.</td></tr>
@@ -144,7 +146,7 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> ssize</td><td><a href="#r_8h_1a19c5cb52d10858d670616c0d17580827" class="nameRef">rReadSocket</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, char *buf, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> bufsize, <a href="osdep.html#osdep_8h_1a06650984137cfde185bac06dd2a4f355" class="ref">Ticks</a> deadline)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Read from a socket until a deadline is reached.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> ssize</td><td><a href="#r_8h_1a832b499513677accd51e4442d3b219da" class="nameRef">rReadSocketSync</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, char *buf, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> bufsize)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Read from a socket.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1adcae4ff31f6741f80709d122d32c1971" class="nameRef">rRealloc</a>(void *ptr, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Allocate a block of memory.</td></tr>
-<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1af50165dcc3e71f2fb97735e13a6f8e6b" class="nameRef">rReallocMem</a>(void *ptr, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Reallocate memory block - internal implementation.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1a55b8d0c91a24fd7c0adcecc672af1aca" class="nameRef">rReallocMem</a>(void *ptr, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> size),ME_ALLOC_SIZE(2)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Reallocate memory block - internal implementation.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1adbe20b12abbcdd41777e085c276cd7ed" class="nameRef">rRemoveName</a>(<a href="#struct_r_hash" class="ref">RHash</a> *hash, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *name)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Remove a symbol entry from the hash table.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a8eb347a434bd998d213ec23e19230a6d" class="nameRef">rResetSocket</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Reset a socket.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*</td><td><a href="#r_8h_1a9f5a3ed44c0504c6ffa66b5fdad4e10d" class="nameRef">rResumeFiber</a>(<a href="#struct_r_fiber" class="ref">RFiber</a> *fiber, void *result)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Resume a fiber.</td></tr>
@@ -161,6 +163,7 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a8c789489ea07a942b46dcb1c6a0d18c5" class="nameRef">rSetMemHandler</a>(<a href="#r_8h_1a3e2bc18aa2db34222ff8e68c993bb1d4" class="ref">RMemProc</a> handler)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Define a global memory exhaustion handler.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1af84ad013fcfa0dc3867dc6df1e4e7581" class="nameRef">rSetOsError</a>(int error)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Set the O/S error code.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a6cf3b7c86dcd4810804e6e4d902f2769" class="nameRef">rSetPidPath</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *path)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Set the path of the pid file written by rWritePid.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a19bddbf460e0ab950aecbf6024d092e3" class="nameRef">rSetSocketAdmit</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, <a href="#r_8h_1aced0059974ab0b37a24cbd6e0172e9c3" class="ref">RSocketAdmit</a> admit, <a href="#r_8h_1afcf1fb445c9fd1219f2833ff283a0242" class="ref">RSocketRelease</a> release, <a href="osdep.html#osdep_8h_1a06650984137cfde185bac06dd2a4f355" class="ref">Ticks</a> handshakeTimeout)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Set the admission policy for a listening socket.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a817d093be54881d3fc2b3a72e07271be" class="nameRef">rSetSocketBlocking</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, bool on)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Set a socket into blocking I/O mode.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a51da5f9e6aa06364b6a113df86b90919" class="nameRef">rSetSocketCerts</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *ca, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *key, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *cert, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *revoke)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Configure the socket TLS certificates.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void</td><td><a href="#r_8h_1a9c25522e398b3719fec8e5028ff10c37" class="nameRef">rSetSocketCiphers</a>(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *ciphers)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Set the ciphers to use for communications.</td></tr>
@@ -218,7 +221,7 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a25f8b0848a573b555aca9dfc4d14b065" class="nameRef">scaselesscmp</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s1, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s2)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Compare strings ignoring case.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> bool</td><td><a href="#r_8h_1af6dba65d34e3f194b3b3eea1cf26dc48" class="nameRef">scaselessmatch</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s1, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s2)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Compare strings ignoring case.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1a1e0b599c41672e5bc755b5209822d3b5" class="nameRef">schr</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str, int c)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Find a character in a string.</td></tr>
-<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1aa7424c0542cd93baa20aab14d4c49cef" class="nameRef">sclone</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Clone a string.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1affbd38b91e1eea3c4ef906d9dd3584a5" class="nameRef">sclone</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str),ME_MALLOC_ATTRIBUTE</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Clone a string.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1ae992f19b5a18a3117676371ed77254ea" class="nameRef">scloneDefined</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Clone a string and only clone if the string is defined and not empty.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1a415d40f2c8156f9b7eee2fcc06e0f2ae" class="nameRef">scloneNull</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Clone a string and preserve NULLs.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a98607dac4844d4018ae6fd17b6a48fc4" class="nameRef">scmp</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s1, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s2)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Compare strings.</td></tr>
@@ -246,7 +249,7 @@
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1af5269d23379051edbc2c88fbea1f765e" class="nameRef">sncaselesscmp</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s1, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s2, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> len)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Compare strings ignoring case.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1af52b82fb732f96df3356c3e1bc2c0d56" class="nameRef">sncaselesscontains</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *pattern, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> limit)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Find a pattern in a string with a limit using a caseless comparison.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> ssize</td><td><a href="#r_8h_1aae974f2454b77dec18196d213aa76123" class="nameRef">sncat</a>(char *dest, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> destMax, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *src)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Catenate strings.</td></tr>
-<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1a63a47e98d7119cd38711deb81febe742" class="nameRef">snclone</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> len)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Clone a substring.</td></tr>
+<tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1ae954139d309fd83c9a1f7b4bab9e75af" class="nameRef">snclone</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> len),ME_MALLOC_ATTRIBUTE</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Clone a substring.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> int</td><td><a href="#r_8h_1a4d438db1d517204f37f4f7d71c845cbf" class="nameRef">sncmp</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s1, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *s2, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> len)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Compare strings.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*</td><td><a href="#r_8h_1a4d5be7e3a811cefa7650e828b033968e" class="nameRef">sncontains</a>(<a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *str, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *pattern, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> limit)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Find a pattern in a string with a limit.</td></tr>
 <tr class="apiDef"><td class="apiType"><a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> ssize</td><td><a href="#r_8h_1a56a342100fa6a0a34d2002f426b36efd" class="nameRef">sncopy</a>(char *dest, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> destMax, <a href="osdep.html#osdep_8h_1a0f128c3e0c83721af0220c00554e9c4e" class="ref">cchar</a> *src, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> len)</td></tr><tr class="apiBrief"><td>&nbsp;</td><td>Copy characters from a string.</td></tr>
@@ -290,8 +293,10 @@
 <tr class="apiDef"><td class="apiName"><a href="#r_8h_1a3e2bc18aa2db34222ff8e68c993bb1d4" class="nameRef">RMemProc</a></td><td class="apiBrief">Memory exhaustion callback procedure.</td></tr>
 <tr class="apiDef"><td class="apiName"><a href="#struct_r_name" class="nameRef">RName</a></td><td class="apiBrief">Per item structure.</td></tr>
 <tr class="apiDef"><td class="apiName"><a href="#r_8h_1a80bdf0a4def604af6ab01ec134667d7d" class="nameRef">RReallocProc</a></td><td class="apiBrief">Custom reallocator callback.</td></tr>
+<tr class="apiDef"><td class="apiName"><a href="#r_8h_1aced0059974ab0b37a24cbd6e0172e9c3" class="nameRef">RSocketAdmit</a></td><td class="apiBrief">Socket admission callback function.</td></tr>
 <tr class="apiDef"><td class="apiName"><a href="#r_8h_1ad35b7744a9c4133f0cdbafa907442360" class="nameRef">RSocketCustom</a></td><td class="apiBrief">Custom socket configuration callback function.</td></tr>
 <tr class="apiDef"><td class="apiName"><a href="#r_8h_1af324bdc33c3c712ac5c73c295cd6b79c" class="nameRef">RSocketProc</a></td><td class="apiBrief">Socket handler callback function.</td></tr>
+<tr class="apiDef"><td class="apiName"><a href="#r_8h_1afcf1fb445c9fd1219f2833ff283a0242" class="nameRef">RSocketRelease</a></td><td class="apiBrief">Socket release callback function.</td></tr>
 <tr class="apiDef"><td class="apiName"><a href="#struct_r_string" class="nameRef">RString</a></td><td class="apiBrief">R String Module.</td></tr>
 <tr class="apiDef"><td class="apiName"><a href="#r_8h_1a3da0c3abfa79a3c73d2c0920f395b210" class="nameRef">RThreadProc</a></td><td class="apiBrief">Thread entry point function.</td></tr>
 <tr class="apiDef"><td class="apiName"><a href="#struct_r_wait" class="nameRef">RWait</a></td><td class="apiBrief">Wait object.</td></tr>
@@ -391,6 +396,10 @@
 </tr>
 <tr class="apiBrief"><td>&nbsp;</td><td>Wait mask for readable events.</td></tr>
 <tr class="apiDef">
+<td>#define</td><td><a href="#r_8h_1ae19d63be3d4e9c76cd2a6b658b716625" class="nameRef">R_SOCKET_ABORTED</a>&nbsp;&nbsp;&nbsp;0x80</td>
+</tr>
+<tr class="apiBrief"><td>&nbsp;</td><td>EOF was not orderly: reset, transport error or TLS close without close_notify.</td></tr>
+<tr class="apiDef">
 <td>#define</td><td><a href="#r_8h_1a795c7aae1975021e9fef9b19783566e2" class="nameRef">R_SOCKET_CLOSED</a>&nbsp;&nbsp;&nbsp;0x1</td>
 </tr>
 <tr class="apiBrief"><td>&nbsp;</td><td>RSocket has been closed.</td></tr>
@@ -418,6 +427,10 @@
 <td>#define</td><td><a href="#r_8h_1a3574dfecf12525916285939d7f68e2c1" class="nameRef">R_SOCKET_LISTENER</a>&nbsp;&nbsp;&nbsp;0x4</td>
 </tr>
 <tr class="apiBrief"><td>&nbsp;</td><td>RSocket is server listener.</td></tr>
+<tr class="apiDef">
+<td>#define</td><td><a href="#r_8h_1a87ec85074ea03cf1d628c615c3fc0c5a" class="nameRef">R_SOCKET_PENDING</a>&nbsp;&nbsp;&nbsp;0x100</td>
+</tr>
+<tr class="apiBrief"><td>&nbsp;</td><td>Admitted by its listener and not yet dispatched to the handler.</td></tr>
 <tr class="apiDef">
 <td>#define</td><td><a href="#r_8h_1ad25857c9b0c0373fa94af6a4f913d296" class="nameRef">R_SOCKET_SERVER</a>&nbsp;&nbsp;&nbsp;0x8</td>
 </tr>
@@ -607,6 +620,24 @@
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
+<a name="r_8h_1aced0059974ab0b37a24cbd6e0172e9c3"></a>
+<div class="api">
+  <div class="prototype">
+    typedef bool(* RSocketAdmit) (cvoid *data, struct RSocket *listen, struct RSocket *sp)
+  </div>
+  <div class="apiDetail">
+<p>Socket admission callback function.</p>
+    <dl><dt><b>Description</b>:</dt><dd>Called on the main fiber for each connection accepted on a listening socket, before a fiber is allocated for it. Return false to refuse the connection: it is closed at once and never reaches the handler.</dd></dl>
+    <dl><dt>Parameters:</dt><dd>
+    <table class="parameters" title="Parameters">
+    <tr><td class="param">data</td><td>Data passed to rListenSocket.</td></tr>
+    <tr><td class="param">listen</td><td>Listening socket. Its handshakes field counts accepted connections not yet dispatched, including those still in a TLS handshake.</td></tr>
+    <tr><td class="param">sp</td><td>Accepted socket. Its peer address is available from rGetSocketPeerAddress.</td></tr>
+    </table></dd></dl>
+    <dl><dt>Returns:</dt><dd>True to admit the connection.</dd></dl>
+    <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
+  </div>
+</div>
 <a name="r_8h_1ad35b7744a9c4133f0cdbafa907442360"></a>
 <div class="api">
   <div class="prototype">
@@ -637,6 +668,23 @@
     <table class="parameters" title="Parameters">
     <tr><td class="param">data</td><td>Data passed to the handler.</td></tr>
     <tr><td class="param">sp</td><td>Socket object.</td></tr>
+    </table></dd></dl>
+    <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
+  </div>
+</div>
+<a name="r_8h_1afcf1fb445c9fd1219f2833ff283a0242"></a>
+<div class="api">
+  <div class="prototype">
+    typedef void(* RSocketRelease) (cvoid *data, struct RSocket *listen, struct RSocket *sp)
+  </div>
+  <div class="apiDetail">
+<p>Socket release callback function.</p>
+    <dl><dt><b>Description</b>:</dt><dd>Called when a connection the admit callback admitted is freed before it is dispatched to the listener&apos;s handler, for example when its TLS handshake fails or times out. It is not called once the listener is being freed. After dispatch, the handler owns the socket and accounts for it.</dd></dl>
+    <dl><dt>Parameters:</dt><dd>
+    <table class="parameters" title="Parameters">
+    <tr><td class="param">data</td><td>Data passed to rListenSocket.</td></tr>
+    <tr><td class="param">listen</td><td>Listening socket.</td></tr>
+    <tr><td class="param">sp</td><td>Accepted socket being freed. Its peer address is available from rGetSocketPeerAddress.</td></tr>
     </table></dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
@@ -877,8 +925,20 @@ Handler function to invoke as the entrypoint in the fiber coroute.
 Current event mask. 
 The union of all waiters and the handler.
 </td></tr>
+<tr><td class="param">REvent</td><td>pending</td><td>
+Deferred handler run while no fiber was available (Internal).
+</td></tr>
+<tr><td class="param">int</td><td>pendingMask</td><td>
+Event mask for the deferred handler run (Internal).
+</td></tr>
 <tr><td class="param">uint</td><td>seqno</td><td>
 Registration sequence, to discard events for a closed and reused fd.
+</td></tr>
+<tr><td class="param">Ticks</td><td>suspendedDeadline</td><td>
+Deadline suspended while the handler run is deferred (Internal).
+</td></tr>
+<tr><td class="param">int</td><td>suspendedMask</td><td>
+I/O mask suspended while the handler run is deferred (Internal).
 </td></tr>
 <tr><td class="param">Ticks</td><td>writeDeadline</td><td>
 System deadline time for the writeFiber.
@@ -1195,7 +1255,7 @@ Does not return
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
-<a name="r_8h_1a27d7e807b949f8f0c1620b959fd4ef11"></a>
+<a name="r_8h_1aee864d99b22bbaf500a55d03dde503d7"></a>
 <div class="api">
   <div class="prototype">
     <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*
@@ -1279,7 +1339,7 @@ Does not return
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
-<a name="r_8h_1a5c0943636df404f0adc23af09e500947"></a>
+<a name="r_8h_1ab53a5922ac1f6549fdaa5ecb74c3e86d"></a>
 <div class="api">
   <div class="prototype">
     <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*
@@ -1415,6 +1475,7 @@ Does not return
     <tr><td class="param">deadline</td><td>Maximum system time for connect to wait until completion. Use rGetTicks() + elapsed to create a deadline. Set to 0 for no deadline.</td></tr>
     </table></dd></dl>
     <dl><dt>Returns:</dt><dd>Zero if successful. Returns negative error code on failure (network unreachable, connection refused, timeout, invalid parameters, etc.).</dd></dl>
+    <dl><dt>Returns:</dt><dd>R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch the socket.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
@@ -2467,6 +2528,24 @@ This call adds the files to the supplied results list
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
+<a name="r_8h_1ad09e66e78e3a344ba432d1ca66d3ca85"></a>
+<div class="api">
+  <div class="prototype">
+    <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> cchar,*
+    rGetSocketPeerAddress
+(<a href="#struct_r_socket" class="ref">RSocket</a> *sp)
+  </div>
+  <div class="apiDetail">
+<p>Get the peer address of an accepted socket.</p>
+    <dl><dt><b>Description</b>:</dt><dd>The address is recorded when the connection is accepted, so it remains available after the peer resets the connection, when rGetSocketPeer can no longer obtain it.</dd></dl>
+    <dl><dt>Parameters:</dt><dd>
+    <table class="parameters" title="Parameters">
+    <tr><td class="param">sp</td><td>Socket accepted from a listening socket.</td></tr>
+    </table></dd></dl>
+    <dl><dt>Returns:</dt><dd>The numeric peer address, or NULL if the socket was not accepted or the address could not be formatted. An IPv4-mapped IPv6 address is given as IPv4. The caller must not free.</dd></dl>
+    <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
+  </div>
+</div>
 <a name="r_8h_1a919a9e748ca82402c8b12e70ea49f56c"></a>
 <div class="api">
   <div class="prototype">
@@ -2977,6 +3056,25 @@ Not thread-safe - only call from the runtime thread
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
+<a name="r_8h_1a8e3b218f29261f427e7cb63c4f7a6b18"></a>
+<div class="api">
+  <div class="prototype">
+    <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void
+    rLingerSocket
+(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, <a href="#r_8h_1a1600235df88b3821764244933b5024f5" class="ref">size_t</a> limit, <a href="osdep.html#osdep_8h_1a06650984137cfde185bac06dd2a4f355" class="ref">Ticks</a> deadline)
+  </div>
+  <div class="apiDetail">
+<p>Close the sending side of a socket and discard input until the peer closes.</p>
+    <dl><dt><b>Description</b>:</dt><dd>Use before closing a connection whose peer may still be sending, such as a server that responds to a request without reading its body. Closing a socket with unread input makes the network stack send a reset, and a peer that receives the reset may discard the response before reading it. This sends the TLS close notification if any, half-closes the socket, then reads and discards input until the peer closes, the limit is reached or the deadline expires. No further I/O is possible on the socket, which must still be closed or freed. This call yields and must be called from a fiber.</dd></dl>
+    <dl><dt>Parameters:</dt><dd>
+    <table class="parameters" title="Parameters">
+    <tr><td class="param">sp</td><td>Socket object returned from rAllocSocket.</td></tr>
+    <tr><td class="param">limit</td><td>Maximum number of bytes to discard.</td></tr>
+    <tr><td class="param">deadline</td><td>Time in ticks to stop waiting for the peer to close. Set to zero for the default handshake timeout.</td></tr>
+    </table></dd></dl>
+    <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
+  </div>
+</div>
 <a name="r_8h_1a8a536877ebfc576456b1493a8cd373a5"></a>
 <div class="api">
   <div class="prototype">
@@ -3167,7 +3265,7 @@ If the pattern is absolute.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
-<a name="r_8h_1a397f3f5e1a2378e7b520b98abc1f58af"></a>
+<a name="r_8h_1a750c50a9ee7e0782ca645930a7721f05"></a>
 <div class="api">
   <div class="prototype">
     <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*
@@ -3309,6 +3407,7 @@ This is a secure verion of printf that can handle null args
     </table></dd></dl>
     <dl><dt>Returns:</dt><dd>A count of bytes actually read. Return a negative R error code on errors.</dd></dl>
     <dl><dt>Returns:</dt><dd>Return -1 for EOF and errors. On success, return the number of bytes read. Use rIsSocketEof to distinguision between EOF and errors.</dd></dl>
+    <dl><dt>Returns:</dt><dd>R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch the socket.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
@@ -3353,7 +3452,7 @@ This is a secure verion of printf that can handle null args
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
-<a name="r_8h_1af50165dcc3e71f2fb97735e13a6f8e6b"></a>
+<a name="r_8h_1a55b8d0c91a24fd7c0adcecc672af1aca"></a>
 <div class="api">
   <div class="prototype">
     <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void,*
@@ -3504,7 +3603,7 @@ This is a secure verion of printf that can handle null args
   </div>
   <div class="apiDetail">
 <p>Send a file over a socket.</p>
-    <dl><dt><b>Description</b>:</dt><dd>Where the platform provides a kernel sendfile() call (Linux, macOS, FreeBSD) the data is transferred directly from the file to the socket without copying through user space. Elsewhere the same transfer is made by a read and write loop, so callers have one API on every platform. Test ME_HAS_SENDFILE to learn whether the transfer is zero-copy. Zero-copy is used only for non-TLS connections.</dd></dl>
+    <dl><dt><b>Description</b>:</dt><dd>Where the platform provides a kernel sendfile() call (Linux, macOS, FreeBSD) the data is transferred directly from the file to the socket without copying through user space. Elsewhere the same transfer is made by a read and write loop, so callers have one API on every platform. Test ME_HAS_SENDFILE to learn whether the transfer is zero-copy. Zero-copy is used only for non-TLS connections. The transfer yields after each ME_SOCKET_BURST bytes sent without waiting. If the file ends before len bytes, the short count is returned.</dd></dl>
     <dl><dt>Parameters:</dt><dd>
     <table class="parameters" title="Parameters">
     <tr><td class="param">sock</td><td>RSocket pointer. Uses sock-&gt;wait if present for efficient I/O waiting.</td></tr>
@@ -3514,6 +3613,7 @@ This is a secure verion of printf that can handle null args
     <tr><td class="param">deadline</td><td>Time in ticks by which the transfer must complete. Use rGetTicks() + timeout. Use zero for no deadline, but note a peer that stops reading will then block the fiber indefinitely.</td></tr>
     </table></dd></dl>
     <dl><dt>Returns:</dt><dd>The number of bytes sent, or a negative error code on failure.</dd></dl>
+    <dl><dt>Returns:</dt><dd>R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch the socket.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
@@ -3655,6 +3755,26 @@ This is a secure verion of printf that can handle null args
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
+<a name="r_8h_1a19bddbf460e0ab950aecbf6024d092e3"></a>
+<div class="api">
+  <div class="prototype">
+    <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> void
+    rSetSocketAdmit
+(<a href="#struct_r_socket" class="ref">RSocket</a> *sp, <a href="#r_8h_1aced0059974ab0b37a24cbd6e0172e9c3" class="ref">RSocketAdmit</a> admit, <a href="#r_8h_1afcf1fb445c9fd1219f2833ff283a0242" class="ref">RSocketRelease</a> release, <a href="osdep.html#osdep_8h_1a06650984137cfde185bac06dd2a4f355" class="ref">Ticks</a> handshakeTimeout)
+  </div>
+  <div class="apiDetail">
+<p>Set the admission policy for a listening socket.</p>
+    <dl><dt><b>Description</b>:</dt><dd>Bound the connections a listener accepts before they consume a fiber. The admit callback runs on the main fiber for every accepted connection, before its fiber is allocated and before any TLS handshake, so a peer that connects and sends nothing cannot hold a fiber outside the owner&apos;s connection limit. The listener&apos;s handshakes field counts the admitted connections not yet handed to the handler, including those still handshaking, so the callback can count them against that limit.</dd></dl>
+    <dl><dt>Parameters:</dt><dd>
+    <table class="parameters" title="Parameters">
+    <tr><td class="param">sp</td><td>Listening socket.</td></tr>
+    <tr><td class="param">admit</td><td>Admission callback. Set to NULL to admit every connection.</td></tr>
+    <tr><td class="param">release</td><td>Callback invoked when an admitted connection is freed before it is dispatched to the handler. Pair it with admit to keep counts kept by admit balanced. May be NULL.</td></tr>
+    <tr><td class="param">handshakeTimeout</td><td>Maximum time for the TLS handshake of an accepted connection. Set to zero for the default of 30 seconds.</td></tr>
+    </table></dd></dl>
+    <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
+  </div>
+</div>
 <a name="r_8h_1a817d093be54881d3fc2b3a72e07271be"></a>
 <div class="api">
   <div class="prototype">
@@ -3690,7 +3810,7 @@ from a socket
     <tr><td class="param">ca</td><td>Certificate authority to use when verifying peer connections.</td></tr>
     <tr><td class="param">key</td><td>Private key for the certificate.</td></tr>
     <tr><td class="param">cert</td><td>Certificate to use for TLS.</td></tr>
-    <tr><td class="param">revoke</td><td>List of revoked certificates.</td></tr>
+    <tr><td class="param">revoke</td><td>File of certificate revocation lists. When set, every certificate in the peer&apos;s chain must be covered: the file must hold the list of each issuing CA, intermediates included, or a certificate from an issuer without a list is refused.</td></tr>
     </table></dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
@@ -3761,7 +3881,7 @@ from a socket
     <tr><td class="param">ca</td><td>Certificate authority to use when verifying peer connections.</td></tr>
     <tr><td class="param">key</td><td>Private key for the certificate.</td></tr>
     <tr><td class="param">cert</td><td>Certificate to use for TLS.</td></tr>
-    <tr><td class="param">revoke</td><td>List of revoked certificates.</td></tr>
+    <tr><td class="param">revoke</td><td>File of certificate revocation lists. When set, every certificate in the peer&apos;s chain must be covered: the file must hold the list of each issuing CA, intermediates included, or a certificate from an issuer without a list is refused.</td></tr>
     </table></dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
@@ -3815,6 +3935,7 @@ from a socket
     <tr><td class="param">fmt</td><td>Printf style format string.</td></tr>
     <tr><td class="param">...</td><td>Args for fmt.</td></tr>
     </table></dd></dl>
+    <dl><dt>Returns:</dt><dd>R_ERR_CANT_COMPLETE, which means the socket was freed. Callers must not return it for a failure on a live socket: return a code such as R_ERR_CANT_CONNECT or R_ERR_BAD_ARGS instead.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
@@ -4406,7 +4527,7 @@ A wait object has one waiter for writing (a mask of exactly R_WRITABLE) and one 
     <tr><td class="param">mask</td><td>Set to R_READABLE or R_WRITABLE or both.</td></tr>
     <tr><td class="param">deadline</td><td>System time in ticks to wait until. Set to zero for no deadline.</td></tr>
     </table></dd></dl>
-    <dl><dt>Returns:</dt><dd>A mask of I/O events with R_READABLE or R_WRITABLE or R_MODIFIED or R_TIMEOUT.</dd></dl>
+    <dl><dt>Returns:</dt><dd>A mask of I/O events with R_READABLE or R_WRITABLE or R_MODIFIED or R_TIMEOUT. Zero if the call fails immediately. R_ERR_CANT_COMPLETE if the wait object was freed while waiting (its socket was freed by another fiber): the caller must not touch the wait or its owner.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
@@ -4524,7 +4645,7 @@ This will remove the watch for a previous rWatch call with exactly the same proc
   </div>
   <div class="apiDetail">
 <p>Write to a socket until a deadline is reached.</p>
-    <dl><dt><b>Description</b>:</dt><dd>Write a block of data to a socket until a deadline is reached. This may return having written less than the required bytes if the deadline is reached. This call will yield the current fiber and resume the main fiber. When data is available, the fiber will resume.</dd></dl>
+    <dl><dt><b>Description</b>:</dt><dd>Write a block of data to a socket until a deadline is reached. This may return having written less than the required bytes if the deadline is reached. This call will yield the current fiber and resume the main fiber. When data is available, the fiber will resume. After a fiber has written 64K without waiting (ME_SOCKET_BURST), the write yields once so that a peer that keeps up cannot keep the other fibers and the event loop from running.</dd></dl>
     <dl><dt></dt><dd>Must be called from a fiber.</dd></dl>
     <dl><dt>Parameters:</dt><dd>
     <table class="parameters" title="Parameters">
@@ -4534,6 +4655,7 @@ This will remove the watch for a previous rWatch call with exactly the same proc
     <tr><td class="param">deadline</td><td>System time in ticks to wait until. Set to zero for no deadline.</td></tr>
     </table></dd></dl>
     <dl><dt>Returns:</dt><dd>A count of bytes actually written. Return a negative error code on errors and if the socket cannot absorb any more data. If the transport is saturated, will return a negative error and rGetSocketError() returns EAGAIN or EWOULDBLOCK.</dd></dl>
+    <dl><dt>Returns:</dt><dd>R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch the socket.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
@@ -4652,7 +4774,7 @@ This is similar to scaselesscmp but it returns a boolean
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>
-<a name="r_8h_1aa7424c0542cd93baa20aab14d4c49cef"></a>
+<a name="r_8h_1affbd38b91e1eea3c4ef906d9dd3584a5"></a>
 <div class="api">
   <div class="prototype">
     <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*
@@ -4795,7 +4917,7 @@ This is a secure verion of printf that can handle null args
     <dl><dt><b>Description</b>:</dt><dd>Format the given arguments according to the printf style format. See rPrintf for a full list of the format specifies. This is a secure replacement for sprintf, it can handle null arguments without crashes.</dd></dl>
     <dl><dt>Parameters:</dt><dd>
     <table class="parameters" title="Parameters">
-    <tr><td class="param">fmt</td><td>Printf style format string.</td></tr>
+    <tr><td class="param">fmt</td><td>Printf style format string. A null format yields an empty string.</td></tr>
     <tr><td class="param">...</td><td>Variable arguments for the format string.</td></tr>
     </table></dd></dl>
     <dl><dt>Returns:</dt><dd>Returns a newly allocated string.</dd></dl>
@@ -5188,7 +5310,7 @@ This is a secure verion of printf that can handle null args
     <dl><dt><b>API</b> Stability:</dt><dd>Prototype.</dd></dl>
   </div>
 </div>
-<a name="r_8h_1a63a47e98d7119cd38711deb81febe742"></a>
+<a name="r_8h_1ae954139d309fd83c9a1f7b4bab9e75af"></a>
 <div class="api">
   <div class="prototype">
     <a href="osdep.html#osdep_8h_1ad17d551e31d1828c68acf40684849b7e" class="ref">PUBLIC</a> char,*

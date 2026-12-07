@@ -20,6 +20,12 @@ case "$(uname -s)" in
     *) echo "✓ samples-run: skipped, the sample Makefiles support only Linux and macOS" ; exit 0 ;;
 esac
 
+#   A library built by bin/sanitize.sh needs the sanitizer runtime at link time
+CCARG=()
+if nm "$ROOT/build/bin/libioto.a" 2>/dev/null | grep -q 'asan_init' ; then
+    CCARG=(CC="${CC:-cc} -fsanitize=address,undefined")
+fi
+
 fail() {
     echo "✗ $1"
     status=1
@@ -43,7 +49,7 @@ prepare() {
     cp -R "$ROOT/samples/$name" "$TMP/$name"
     rm -f "$TMP/$name/sample" "$TMP/$name/sample.o"
     sed -i.bak "s|http://127.0.0.1:8080|${URL}|" "$TMP/$name/web.json5"
-    if ! make -C "$TMP/$name" TOP="$ROOT" > "$TMP/$name.build.log" 2>&1 ; then
+    if ! make -C "$TMP/$name" TOP="$ROOT" ${CCARG[@]+"${CCARG[@]}"} > "$TMP/$name.build.log" 2>&1 ; then
         fail "$name: does not build against build/bin/libioto.a"
         cat "$TMP/$name.build.log"
         return 1

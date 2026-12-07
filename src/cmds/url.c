@@ -89,7 +89,7 @@ static int   sse;                      /* Use SSE */
 static Time  start;                    /* Start time of run */
 static int   success = 1;              /* Total success flag */
 static cchar *trace;                   /* Trace spec */
-static int   timeout;                  /* Timeout in msecs for a non-responsive server */
+static int   timeout;                  /* Request timeout in seconds */
 static int   upload;                   /* Upload using multipart mime */
 static char  *url;                     /* Request url */
 
@@ -124,7 +124,9 @@ static int  parseArgs(int argc, char **argv);
 #if ME_COM_WEBSOCK
 static char *prepBuffer(size_t size);
 #endif
-static char *prepHeaders(int count);
+static char *getOrigin(cchar *uri);
+static bool hasScheme(cchar *uri);
+static char *prepHeaders(int count, bool credentials);
 static void progress(Url *up);
 static void report(Time start);
 static void getResponse(Url *up, bool showBody);
@@ -171,7 +173,7 @@ static int usage(void)
 #if URL_AUTH
             "    --user username:password   # Set authentication credentials. Supports Basic and Digest.\n"
 #endif
-            "    --verify                   # Validate server certificates when using SSL.\n"
+            "    --verify                   # Validate server certificates and their issuer when using SSL.\n"
             "    --verbose                  # Verbose operation. Module trace and --show Hh.\n"
             "    --version                  # Display the program version.\n"
 #if ME_COM_WEBSOCK
@@ -479,8 +481,9 @@ static int parseArgs(int argc, char **argv)
 #endif
 
         } else if (smatch(argp, "--verify")) {
-            //  Verify the server certificate
+            //  Verify the server certificate and that it chains to a trusted authority
             verifyPeer = 1;
+            verifyIssuer = 1;
 
         } else if (smatch(argp, "--verbose") || smatch(argp, "-v")) {
             trace = TRACE_VERBOSE_FILTER;
@@ -654,7 +657,7 @@ static int parseArgs(int argc, char **argv)
         }
     }
     if (timeout) {
-        urlSetDefaultTimeout(timeout);
+        urlSetDefaultTimeout((Ticks) timeout * TPS);
     }
     return 0;
 }
@@ -669,7 +672,16 @@ static void startClients(void)
     }
 }
 
-static char *prepHeaders(int count)
+/*
+    Credentials given with --header or --cookie belong to the origin they were given for, not to a redirect target
+ */
+static bool isCredentialHeader(cchar *name)
+{
+    return scaselessmatch(name, "Authorization") || scaselessmatch(name, "Proxy-Authorization") ||
+           scaselessmatch(name, "Cookie");
+}
+
+static char *prepHeaders(int count, bool credentials)
 {
     RBuf  *buf;
     RName *np;
@@ -682,6 +694,9 @@ static char *prepHeaders(int count)
         rPutStringToBuf(buf, "Connection: close\r\n");
     }
     for (ITERATE_NAMES(headers, np)) {
+        if (!credentials && isCredentialHeader(np->name)) {
+            continue;
+        }
         rPutToBuf(buf, "%s: %s\r\n", np->name, (char*) np->value);
     }
     if (rGetBufLength(body) > 0) {
@@ -745,8 +760,9 @@ static void fiberMain(void *data)
 {
     Url   *up;
     cchar *location;
-    char  *headers;
+    char  *headers, *origin, *target;
     int   authRetried, redirects;
+    bool  sameOrigin;
 
     (void) data;
 
@@ -781,9 +797,13 @@ static void fiberMain(void *data)
 
     authRetried = 0;
     redirects = 0;
+    origin = getOrigin(url);
 
     for (; success && completed < iterations + redirects; completed++) {
-        headers = prepHeaders(iterations + redirects - completed);
+        target = getOrigin(url);
+        sameOrigin = origin && target && smatch(origin, target);
+        rFree(target);
+        headers = prepHeaders(iterations + redirects - completed, sameOrigin);
         if (urlStart(up, method, url) < 0) {
             urlError(up, "Cannot start request");
 
@@ -826,11 +846,7 @@ static void fiberMain(void *data)
             location = urlGetHeader(up, "Location");
             if (location) {
                 rFree(url);
-                if (scontains(location, "://")) {
-                    url = sclone(location);
-                } else {
-                    url = sfmt("%s://%s%s", up->scheme, up->host, location);
-                }
+                url = completeUrl(location, up);
                 redirects++;
             }
             continue;
@@ -866,6 +882,7 @@ static void fiberMain(void *data)
         rFree(headers);
     }
     urlFree(up);
+    rFree(origin);
     if (--activeClients <= 0) {
         rStop();
     }
@@ -937,12 +954,67 @@ static bool isPort(cchar *name)
 }
 
 /*
+    Test for an RFC 3986 scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":". A "://" later in a relative
+    reference, such as in its query, does not make it absolute.
+ */
+static bool hasScheme(cchar *uri)
+{
+    cchar *cp;
+
+    if (!uri || !isalpha((uchar) *uri)) {
+        return 0;
+    }
+    for (cp = uri + 1; isalnum((uchar) *cp) || *cp == '+' || *cp == '-' || *cp == '.'; cp++) {}
+    return *cp == ':';
+}
+
+/*
+    Return the origin of a URL as "scheme://host:port", lower-cased. Returns NULL if the URL cannot be parsed.
+ */
+static char *getOrigin(cchar *uri)
+{
+    Url  *up;
+    char *origin;
+
+    up = urlAlloc(0);
+    origin = urlParse(up, uri) == 0 ? slower(sfmt("%s://%s:%d", up->scheme, up->host, up->port)) : NULL;
+    urlFree(up);
+    return origin;
+}
+
+/*
     Return a fully qualified URL from a relative URL. Handles absolute URLs and relative URLs and URLs with a port.
+    A URL relative to an original request, such as a redirect Location, is resolved against that request
+    (RFC 3986 5.2), keeping its scheme, host and port.
  */
 static char *completeUrl(cchar *url, Url *original)
 {
-    cchar *proto;
+    cchar  *proto, *slash;
+    char   *base, *result;
+    size_t dirLen;
 
+    if (original) {
+        if (hasScheme(url)) {
+            return sclone(url);
+        }
+        if (sstarts(url, "//")) {
+            return sfmt("%s:%s", original->scheme, url);
+        }
+        base = sfmt(schr(original->host, ':') ? "%s://[%s]:%d" : "%s://%s:%d", original->scheme, original->host,
+                    original->port);
+        if (*url == '/') {
+            result = sjoin(base, url, NULL);
+        } else if (*url == '?') {
+            result = sfmt("%s/%s%s", base, original->path, url);
+        } else {
+            //  The original path has no leading "/". Join to its directory.
+            slash = srchr(original->path, '/');
+            dirLen = slash ? (size_t) (slash - original->path) + 1 : 0;
+            result = sfmt("%s/%.*s%s", base, (int) dirLen, original->path, url);
+        }
+        rFree(base);
+        return result;
+    }
     if (sncaselesscmp(url, "ws://", 5) == 0 || sncaselesscmp(url, "wss://", 6) == 0) {
         webSockets = 1;
         //  Absolute URL extended already

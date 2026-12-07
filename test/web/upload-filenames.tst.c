@@ -1,13 +1,8 @@
 /*
     upload-filenames.tst.c - Upload client filename validation
 
-    The client filename in a multipart Content-Disposition header is attacker controlled. The
-    upload handler must refuse anything that could escape the upload directory or name a file
-    outside it, and it must do so before creating a temp file.
-
-    An upload is stored under a generated temp name and only the test action copies it to
-    ./tmp/<clientFilename>, so a rejected upload is observable both as a 400 and as the absence
-    of any file.
+    Unsafe client filenames must be refused before a temp file is created. The test action copies
+    uploads to ./tmp/<clientFilename>, so a rejection shows as a 400 and no file.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -151,6 +146,27 @@ static void testRejectsEmptyName(void)
     refuse("", "empty filename");
 }
 
+/*
+    Windows device names, and trailing dots or spaces, name something other than the file on Windows.
+ */
+static void testRejectsDeviceNames(void)
+{
+    refuse("CON", "console device");
+    refuse("com1.txt", "serial device with an extension");
+    refuse("LPT9", "parallel device");
+    refuse("nul .txt", "device with a trailing space before the extension");
+    refuse("report.", "trailing dot");
+    refuse("report ", "trailing space");
+
+    //  Device stems inside a longer name are ordinary names
+    ttrue(!webIsDeviceName("console.txt"));
+    ttrue(!webIsDeviceName("COM10"));
+    ttrue(!webIsDeviceName("/docs/com.txt"));
+    ttrue(webIsDeviceName("/docs/aux.html"));
+    ttrue(webIsDeviceName("/COM1"));
+    ttrue(webIsDeviceName("/nul:stream"));
+}
+
 static void fiberMain(void *data)
 {
     if (setup(&HTTP, &HTTPS)) {
@@ -159,6 +175,7 @@ static void fiberMain(void *data)
         testRejectsSeparators();
         testRejectsMetacharacters();
         testRejectsEmptyName();
+        testRejectsDeviceNames();
     }
     rFree(HTTP);
     rFree(HTTPS);

@@ -1,12 +1,8 @@
 /*
     auth-negative.tst.c - HTTP Basic and Digest authentication refusals
 
-    The auth tests cover the happy paths. These drive every failure branch: for Basic, over TLS
-    with a hand-built Authorization header; for Digest, over a raw socket with the response
-    computed here from the parsed challenge so that each field can be corrupted on its own. A
-    refusal must be a 401 challenge (or 403 for a wrong role) that carries none of the protected
-    document, and a correct exchange for the same account must succeed, or the negatives prove
-    nothing.
+    Drives every failure branch. A refusal must be a 401 challenge (or 403 for a wrong role) without
+    the protected document, and a correct exchange for the same account must succeed.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

@@ -1,13 +1,8 @@
 /*
     route-defaults.tst.c - A host with no route table fails closed
 
-    When web.routes was absent, initRoutes installed a catch-all file route with no role, so a host
-    whose route table failed to load - a config read from somewhere the loader did not look, a
-    listener supplied on the command line - served the whole document root to anonymous clients.
-    The failure was silent: nothing warned about the missing table, and checkRouteKeys never ran
-    because there were no routes to check.
-
-    The double-nested "web.web" shape has the same effect, because everything under it is invisible.
+    Without web.routes, or with the settings nested under "web.web", the document root must not be
+    anonymously reachable.
 
     Ports 4870-4871 are used by this test alone.
 
@@ -71,7 +66,7 @@ static void testDeclaredCatchAllStillServes(void)
 
 /*
     A whole web.json5 pasted under another "web" key hides every setting below it, including the
-    route table. The host still comes up - on the fail-closed catch-all - and must say why.
+    route table. The host still comes up on the fail-closed catch-all and must say why.
  */
 static void testNestedWebNodeIsReported(void)
 {

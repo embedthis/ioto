@@ -992,7 +992,8 @@ PUBLIC const DbItem *dbSetDouble(Db *db, cchar *model, cchar *fieldName, double 
 /**
     Update a database item field value.
     @description Update a field in an existing item. The item must already exist. This sets the field value to the
-       string value.
+       string value. The field must be declared by the model and the value is validated and mapped to the
+       field's type as for #dbUpdate. A value that is not valid for the field fails and leaves the item unchanged.
     @param db Database instance returned via #dbOpen
     @param model Name of the schema model for the item. Set to NULL if no model is required.
     @param fieldName Name of the item field to set.

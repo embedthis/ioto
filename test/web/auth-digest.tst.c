@@ -275,7 +275,7 @@ static int digestRequest(DigestSession *ds, cchar *nc, cchar *cnonce, cchar *res
     computed = response ? 0 : digestResponse(ds, nc, cnonce);
     up = urlAlloc(0);
     status = urlFetch(up, "GET", SFMT(url, "%s%s", ds->HTTP, ds->uri), NULL, 0,
-                      SFMT(header,
+                      "%s", SFMT(header,
                            "Authorization: Digest username=\"alice\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", "
                            "response=\"%s\", algorithm=\"%s\", qop=auth, nc=%s, cnonce=\"%s\"\r\n",
                            ds->realm, ds->nonce, ds->uri, response ? response : computed, ds->algorithm,
@@ -286,11 +286,8 @@ static int digestRequest(DigestSession *ds, cchar *nc, cchar *cnonce, cchar *res
 }
 
 /*
-    Send one request and assert its status.
-
-    The request must be made exactly once. teqi evaluates its first argument twice - once to
-    compare and once to report - so calling digestRequest inside it would send two requests and
-    make the nonce-count sequence these tests depend on meaningless.
+    Send one request and assert its status. teqi evaluates its arguments twice, so the request is
+    made outside it to keep the nonce-count sequence intact.
  */
 static void checkDigest(DigestSession *ds, cchar *nc, cchar *cnonce, cchar *response, int expect)
 {
@@ -301,10 +298,8 @@ static void checkDigest(DigestSession *ds, cchar *nc, cchar *cnonce, cchar *resp
 }
 
 /*
-    Replay after eviction. A captured request must stay unreplayable even after an
-    attacker, who does not know the password, sends a failing request under the same nonce with
-    a higher nc. Before the fix, that failing request deleted the nonce's tracking entry, which
-    reset the nonce to first-use and let the captured nc=1 request through again.
+    Replay after eviction. A captured request must stay unreplayable after an attacker without the
+    password sends a failing request under the same nonce with a higher nc.
  */
 static void testDigestReplayAfterEviction(void)
 {
@@ -324,7 +319,7 @@ static void testDigestReplayAfterEviction(void)
     //  3. Replay of the captured request must still be refused
     checkDigest(&ds, "00000001", "evict01", captured, 401);
 
-    //  4. And the legitimate client can carry on - its next nc is still accepted
+    //  4. The legitimate client can carry on: its next nc is still accepted
     checkDigest(&ds, "00000002", "evict02", NULL, 200);
 
     //  5. A failed attempt must not have advanced the count either: nc=3 still works after
@@ -338,7 +333,7 @@ static void testDigestReplayAfterEviction(void)
 
 /*
     A normal session increments nc on every request. Counts at and above 0x80000000 are valid and
-    must compare as unsigned: the old (int) conversion made them negative and refused them.
+    must compare as unsigned.
  */
 static void testDigestNcSequence(void)
 {
@@ -349,7 +344,7 @@ static void testDigestNcSequence(void)
     }
     checkDigest(&ds, "00000001", "seq01", NULL, 200);
     checkDigest(&ds, "00000002", "seq02", NULL, 200);
-    //  Gaps are allowed - the count only has to increase
+    //  Gaps are allowed: the count only has to increase
     checkDigest(&ds, "00000010", "seq03", NULL, 200);
     //  Going backwards is a replay
     checkDigest(&ds, "00000002", "seq02", NULL, 401);
@@ -638,8 +633,7 @@ static void testDigestWithQuery(void)
 
 /*
     A repeated Digest auth-param is malformed: RFC 7616 section 3.4 defines the credentials as a
-    set. The credential below is otherwise valid and the repeat carries the same value, so under
-    the old last-wins parse it authenticated - the refusal must come from the repeat alone.
+    set. The credential below is otherwise valid, so the refusal must come from the repeat alone.
  */
 static void testDigestDuplicateParameter(void)
 {
@@ -673,14 +667,8 @@ static void testDigestDuplicateParameter(void)
 }
 
 /*
-    HA2 is H(method:uri) and was built in a fixed 512-byte buffer, so any request target over about
-    508 bytes was hashed truncated while the client hashed the whole thing - the two disagreed and
-    a correct credential was refused. Worse, two targets sharing a 508-byte prefix produced the
-    same HA2, so a credential minted for one was valid for the other. parseDigestAuth permits a uri
-    of 2048, so this length is legal input, not an abuse.
-
-    The length is carried in a query string rather than a deep path: the request target has to
-    exceed 512 bytes, and a 600-byte filesystem path is beyond MAX_PATH on Windows.
+    HA2 = H(method:uri) must hash the whole request target, however long. The length is carried in a
+    query string because a 600-byte filesystem path exceeds MAX_PATH on Windows.
  */
 static void testDigestLongUri(void)
 {
@@ -701,10 +689,81 @@ static void testDigestLongUri(void)
     closeDigestSession(&ds);
 }
 
+/*
+    RFC 7616 uri is the request-target as sent. A client that escapes a path byte or keeps a dot
+    segment hashes and sends it that way, and the server must bind it to the path it routes.
+ */
+static void testDigestEncodedUri(void)
+{
+    DigestSession ds;
+
+    if (openDigestSession(&ds, "/digest/%73ecret.html")) {
+        checkDigest(&ds, "00000001", "enc01", NULL, 200);
+        closeDigestSession(&ds);
+    }
+    if (openDigestSession(&ds, "/digest/sub/../secret.html?a=%41")) {
+        checkDigest(&ds, "00000001", "dot01", NULL, 200);
+        closeDigestSession(&ds);
+    }
+}
+
+/*
+    A Digest route that trims into another Digest route authorizes the request on both. The
+    credentials are verified once: the second pass must not re-verify a spent nonce count against
+    the trimmed path.
+ */
+static void testDigestTrimTarget(void)
+{
+    DigestSession ds;
+
+    if (openDigestSession(&ds, "/dtrim/digest/secret.html")) {
+        checkDigest(&ds, "00000001", "trim01", NULL, 200);
+        checkDigest(&ds, "00000002", "trim02", NULL, 200);
+        //  Still replay protected
+        checkDigest(&ds, "00000002", "trim02", NULL, 401);
+        closeDigestSession(&ds);
+    }
+}
+
+/*
+    A public trim route into a Digest route. The client hashes and sends the request-target it
+    used, so the uri binds to that, not to the path the trim rewrote.
+ */
+static void testDigestPublicTrimTarget(void)
+{
+    DigestSession ds;
+    Url           *up;
+    char          url[2048], header[4096], buf[512], *ha2, *response;
+    int           status;
+
+    if (openDigestSession(&ds, "/pubf/digest/secret.html")) {
+        checkDigest(&ds, "00000001", "ptrim01", NULL, 200);
+        checkDigest(&ds, "00000002", "ptrim02", NULL, 200);
+        checkDigest(&ds, "00000002", "ptrim02", NULL, 401);
+
+        //  A uri naming the rewritten path is not the request-target
+        ha2 = webHash("GET:/digest/secret.html", ds.algorithm);
+        response = webHash(SFMT(buf, "%s:%s:00000003:ptrim03:auth:%s", ds.ha1, ds.nonce, ha2), ds.algorithm);
+        up = urlAlloc(0);
+        status = urlFetch(up, "GET", SFMT(url, "%s/pubf/digest/secret.html", ds.HTTP), NULL, 0, "%s",
+                          SFMT(header, "Authorization: Digest username=\"alice\", realm=\"%s\", nonce=\"%s\", "
+                               "uri=\"/digest/secret.html\", response=\"%s\", algorithm=\"%s\", qop=auth, "
+                               "nc=00000003, cnonce=\"ptrim03\"\r\n", ds.realm, ds.nonce, response, ds.algorithm));
+        teqi(status, 401);
+        urlFree(up);
+        rFree(ha2);
+        rFree(response);
+        closeDigestSession(&ds);
+    }
+}
+
 static void fiberMain(void *data)
 {
     testDigest();
     testDigestDuplicateParameter();
+    testDigestEncodedUri();
+    testDigestTrimTarget();
+    testDigestPublicTrimTarget();
     testDigestLongUri();
     testDigestUriMismatch();
     testDigestWithQuery();

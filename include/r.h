@@ -160,9 +160,12 @@
     #endif
 #endif
 
-/* Check guard pads when inline fiber stacks yield. Growable stacks use guard pages instead. */
+//  Size of the guard pad checked when fiber stacks without guard pages yield
+#define R_FIBER_GUARD_SIZE 128
+
+/* Check guard pads when fiber stacks without guard pages yield. Growable stacks use guard pages instead. */
 #ifndef ME_FIBER_GUARD_PAD
-    #if !ME_FIBER_VM_STACK && !ME_FIBER_GROWABLE_STACK
+    #if !ME_FIBER_GROWABLE_STACK
         #define ME_FIBER_GUARD_PAD 1
     #else
         #define ME_FIBER_GUARD_PAD 0
@@ -171,7 +174,7 @@
 
 //  Stack usage measurement (rCheckFiber, rGetStackUsage) is a debug aid that needs the pad
 #ifndef ME_FIBER_STACK_USAGE
-    #define ME_FIBER_STACK_USAGE (ME_DEBUG && ME_FIBER_GUARD_PAD)
+    #define ME_FIBER_STACK_USAGE (ME_DEBUG && ME_FIBER_GUARD_PAD && !ME_FIBER_VM_STACK)
 #endif
 
 /*
@@ -578,7 +581,7 @@ typedef void (*RFreeProc)(void *ptr);
     @return Pointer to allocated memory block
     @stability Internal
  */
-PUBLIC void *rAllocMem(size_t size);
+PUBLIC void *rAllocMem(size_t size) ME_MALLOC_ATTRIBUTE ME_ALLOC_SIZE(1);
 
 /**
     Allocate a zeroed memory block - internal implementation
@@ -587,7 +590,7 @@ PUBLIC void *rAllocMem(size_t size);
     @return Pointer to the zeroed block, or NULL if the allocation failed and a memory handler returned.
     @stability Internal
  */
-PUBLIC void *rAllocZero(size_t size);
+PUBLIC void *rAllocZero(size_t size) ME_MALLOC_ATTRIBUTE ME_ALLOC_SIZE(1);
 
 /**
     Reallocate memory block - internal implementation
@@ -597,7 +600,7 @@ PUBLIC void *rAllocZero(size_t size);
     @return Pointer to reallocated memory block
     @stability Internal
  */
-PUBLIC void *rReallocMem(void *ptr, size_t size);
+PUBLIC void *rReallocMem(void *ptr, size_t size) ME_ALLOC_SIZE(2);
 
 /**
     Free memory block - internal implementation
@@ -705,7 +708,7 @@ PUBLIC size_t rMemcpy(void *dest, size_t destMax, cvoid *src, size_t nbytes);
             Returns NULL if ptr is NULL. If memory allocation fails, the memory exhaustion handler is invoked.
     @stability Evolving.
  */
-PUBLIC void *rMemdup(cvoid *ptr, size_t size);
+PUBLIC void *rMemdup(cvoid *ptr, size_t size) ME_MALLOC_ATTRIBUTE ME_ALLOC_SIZE(2);
 
 /**
     Define a global memory exhaustion handler
@@ -820,9 +823,9 @@ typedef struct RFiber {
 #if FIBER_WITH_VALGRIND
     uint stackId;
 #endif
-#if ME_FIBER_GUARD_PAD
+#if ME_FIBER_GUARD_PAD && !ME_FIBER_VM_STACK
     //  SECURITY: Acceptable - small guard is enough for embedded systems
-    char guard[128];
+    char guard[R_FIBER_GUARD_SIZE];
 #endif
 #if ME_FIBER_GROWABLE_STACK
     RFiberStack stackInfo; // Guard page stack metadata
@@ -1598,6 +1601,10 @@ typedef struct RWait {
     int flags;              /**< Wait handler flags (R_WAIT_MAIN_FIBER) */
     uint seqno;             /**< Registration sequence, to discard events for a closed and reused fd */
     Socket fd;              /**< File descriptor to wait upon */
+    REvent pending;         /**< Deferred handler run while no fiber was available (Internal) */
+    int pendingMask;        /**< Event mask for the deferred handler run (Internal) */
+    int suspendedMask;      /**< I/O mask suspended while the handler run is deferred (Internal) */
+    Ticks suspendedDeadline;/**< Deadline suspended while the handler run is deferred (Internal) */
 } RWait;
 
 /**
@@ -1693,7 +1700,9 @@ PUBLIC int rWait(Ticks timeout);
     @param wp RWait object
     @param mask Set to R_READABLE or R_WRITABLE or both.
     @param deadline System time in ticks to wait until.  Set to zero for no deadline.
-    @return A mask of I/O events with R_READABLE or R_WRITABLE or R_MODIFIED or R_TIMEOUT.
+    @return A mask of I/O events with R_READABLE or R_WRITABLE or R_MODIFIED or R_TIMEOUT. Zero if the call
+        fails immediately. R_ERR_CANT_COMPLETE if the wait object was freed while waiting (its socket was freed by
+        another fiber): the caller must not touch the wait or its owner.
     @stability Evolving
  */
 PUBLIC int rWaitForIO(RWait *wp, int mask, Ticks deadline);
@@ -1937,7 +1946,7 @@ PUBLIC char *schr(cchar *str, int c);
     @return Returns a newly allocated string. Caller must free.
     @stability Evolving
  */
-PUBLIC char *sclone(cchar *str);
+PUBLIC char *sclone(cchar *str) ME_MALLOC_ATTRIBUTE;
 
 /**
     Clone a string and preserve NULLs.
@@ -2015,7 +2024,7 @@ PUBLIC void szero(char *str);
     @description Format the given arguments according to the printf style format.
         See rPrintf for a full list of the format specifies. This is a secure
         replacement for sprintf, it can handle null arguments without crashes.
-    @param fmt Printf style format string
+    @param fmt Printf style format string. A null format yields an empty string.
     @param ... Variable arguments for the format string
     @return Returns a newly allocated string
     @stability Evolving
@@ -2182,7 +2191,7 @@ PUBLIC int sncaselesscmp(cchar *s1, cchar *s2, size_t len);
     @return Returns a newly allocated string.
     @stability Evolving
  */
-PUBLIC char *snclone(cchar *str, size_t len);
+PUBLIC char *snclone(cchar *str, size_t len) ME_MALLOC_ATTRIBUTE;
 
 /**
     Compare strings.
@@ -3315,7 +3324,10 @@ PUBLIC void rDefaultLogHandler(cchar *type, cchar *source, cchar *msg);
         2MB by default, or the limit set by #rSetLogRotation), it is renamed to a filename with the extension
         trimmed and "-COUNT.EXT" appended where COUNT is the backup number and EXT is the original file extension.
         This keeps up to ME_R_LOG_COUNT backups (defaults to 5, or the count set by #rSetLogRotation). After
-        backing up the log file, a new (empty) file is opened. The call does nothing if the log is not a file.
+        backing up the log file, a new (empty) file is opened. If the new file cannot be opened, an error naming
+        the path is logged and logging continues to the open log, retrying after another size interval. On
+        Windows, which cannot rename an open file, logging falls back to stderr instead. The call does nothing if
+        the log is not a file.
     @stability Evolving
  */
 PUBLIC void rBackupLog(void);
@@ -4410,6 +4422,8 @@ PUBLIC void rTermEvents(void);
 #define R_SOCKET_FAST_CONNECT    0x10     /**< Fast connect mode */
 #define R_SOCKET_FAST_CLOSE      0x20     /**< Fast close mode */
 #define R_SOCKET_FREEING         0x40     /**< Socket is being freed - reject reentrant frees */
+#define R_SOCKET_ABORTED         0x80     /**< EOF was not orderly: reset, transport error or TLS close without close_notify */
+#define R_SOCKET_PENDING         0x100    /**< Admitted by its listener and not yet dispatched to the handler */
 
 #ifndef ME_R_SSL_CACHE
     #define ME_R_SSL_CACHE       512
@@ -4454,6 +4468,32 @@ typedef void (*RSocketProc)(cvoid *data, struct RSocket *sp);
  */
 typedef void (*RSocketCustom)(struct RSocket *sp, int cmd, void *arg, int flags);
 
+/**
+    Socket admission callback function.
+    @description Called on the main fiber for each connection accepted on a listening socket, before a fiber is
+        allocated for it. Return false to refuse the connection: it is closed at once and never reaches the
+        handler.
+    @param data Data passed to rListenSocket.
+    @param listen Listening socket. Its handshakes field counts accepted connections not yet dispatched, including
+        those still in a TLS handshake.
+    @param sp Accepted socket. Its peer address is available from rGetSocketPeerAddress.
+    @return True to admit the connection.
+    @stability Evolving
+ */
+typedef bool (*RSocketAdmit)(cvoid *data, struct RSocket *listen, struct RSocket *sp);
+
+/**
+    Socket release callback function.
+    @description Called when a connection the admit callback admitted is freed before it is dispatched to the
+        listener's handler, for example when its TLS handshake fails or times out. It is not called once the
+        listener is being freed. After dispatch, the handler owns the socket and accounts for it.
+    @param data Data passed to rListenSocket.
+    @param listen Listening socket.
+    @param sp Accepted socket being freed. Its peer address is available from rGetSocketPeerAddress.
+    @stability Evolving
+ */
+typedef void (*RSocketRelease)(cvoid *data, struct RSocket *listen, struct RSocket *sp);
+
 /*
      Custom callback commands
  */
@@ -4466,12 +4506,17 @@ typedef struct RSocket {
     uint mask : 4;
     uint hasCert : 1;                       /**< TLS certificate defined */
     int linger;                             /**< Linger timeout in seconds. -1 means no linger. */
-    uint burst;                             /**< Bytes read since the fiber last waited or yielded */
+    uint burst;                             /**< Bytes moved since the fiber last waited or yielded */
     RSocketProc handler;
     void *arg;
     char *error;
     Ticks activity;
     RWait *wait;
+    int handshakes;                         /**< Accepted sockets of this listener not yet dispatched (Internal) */
+    RSocketAdmit admit;                     /**< Listener admission callback (Internal) */
+    RSocketRelease release;                 /**< Listener release callback for undispatched sockets (Internal) */
+    char *peer;                             /**< Peer address of an accepted socket, recorded at accept (Internal) */
+    Ticks handshakeTimeout;                 /**< Listener TLS handshake budget for accepted sockets (Internal) */
 } RSocket;
 
 /**
@@ -4511,6 +4556,8 @@ PUBLIC bool rCheckInternet(void);
            deadline. Set to 0 for no deadline.
     @return Zero if successful. Returns negative error code on failure (network unreachable, connection refused,
             timeout, invalid parameters, etc.).
+    @return R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch
+        the socket.
     @stability Evolving
  */
 PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline);
@@ -4555,6 +4602,17 @@ PUBLIC void rSetSocketLimit(int limit);
     @stability Evolving
  */
 PUBLIC int rGetSocketAddr(RSocket *sp, char *ipbuf, size_t ipbufLen, int *port);
+
+/**
+    Get the peer address of an accepted socket
+    @description The address is recorded when the connection is accepted, so it remains available after the peer
+        resets the connection, when rGetSocketPeer can no longer obtain it.
+    @param sp Socket accepted from a listening socket
+    @return The numeric peer address, or NULL if the socket was not accepted or the address could not be formatted.
+        An IPv4-mapped IPv6 address is given as IPv4. The caller must not free.
+    @stability Evolving
+ */
+PUBLIC cchar *rGetSocketPeerAddress(RSocket *sp);
 
 /**
     Get the IP address and port of the connected peer of a socket
@@ -4669,6 +4727,8 @@ PUBLIC int rListenSocket(RSocket *sp, cchar *host, int port, RSocketProc handler
     @return A count of bytes actually read. Return a negative R error code on errors.
     @return Return -1 for EOF and errors. On success, return the number of bytes read. Use rIsSocketEof to
         distinguision between EOF and errors.
+    @return R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch
+        the socket.
     @stability Evolving
  */
 PUBLIC ssize rReadSocket(RSocket *sp, char *buf, size_t bufsize, Ticks deadline);
@@ -4692,6 +4752,22 @@ PUBLIC ssize rReadSocket(RSocket *sp, char *buf, size_t bufsize, Ticks deadline)
 PUBLIC ssize rReadSocketSync(RSocket *sp, char *buf, size_t bufsize);
 
 /**
+    Close the sending side of a socket and discard input until the peer closes
+    @description Use before closing a connection whose peer may still be sending, such as a server that responds
+        to a request without reading its body. Closing a socket with unread input makes the network stack send a
+        reset, and a peer that receives the reset may discard the response before reading it. This sends the TLS
+        close notification if any, half-closes the socket, then reads and discards input until the peer closes,
+        the limit is reached or the deadline expires. No further I/O is possible on the socket, which must still be
+        closed or freed. This call yields and must be called from a fiber.
+    @param sp Socket object returned from rAllocSocket
+    @param limit Maximum number of bytes to discard
+    @param deadline Time in ticks to stop waiting for the peer to close. Set to zero for the default handshake
+        timeout.
+    @stability Evolving
+ */
+PUBLIC void rLingerSocket(RSocket *sp, size_t limit, Ticks deadline);
+
+/**
     Reset a socket
     @description Reset a socket by closing the underlying socket file descriptor. The Socket instance can be
         reused by rConnectSocket.
@@ -4710,10 +4786,29 @@ PUBLIC void rResetSocket(RSocket *sp);
     @param ca Certificate authority to use when verifying peer connections
     @param key Private key for the certificate
     @param cert Certificate to use for TLS
-    @param revoke List of revoked certificates
+    @param revoke File of certificate revocation lists. When set, every certificate in the peer's chain must be
+        covered: the file must hold the list of each issuing CA, intermediates included, or a certificate
+        from an issuer without a list is refused.
     @stability Evolving
  */
 PUBLIC void rSetSocketCerts(RSocket *sp, cchar *ca, cchar *key, cchar *cert, cchar *revoke);
+
+/**
+    Set the admission policy for a listening socket
+    @description Bound the connections a listener accepts before they consume a fiber. The admit callback runs on
+        the main fiber for every accepted connection, before its fiber is allocated and before any TLS handshake,
+        so a peer that connects and sends nothing cannot hold a fiber outside the owner's connection limit. The
+        listener's handshakes field counts the admitted connections not yet handed to the handler, including those
+        still handshaking, so the callback can count them against that limit.
+    @param sp Listening socket
+    @param admit Admission callback. Set to NULL to admit every connection.
+    @param release Callback invoked when an admitted connection is freed before it is dispatched to the handler.
+        Pair it with admit to keep counts kept by admit balanced. May be NULL.
+    @param handshakeTimeout Maximum time for the TLS handshake of an accepted connection. Set to zero for the
+        default of 30 seconds.
+    @stability Evolving
+ */
+PUBLIC void rSetSocketAdmit(RSocket *sp, RSocketAdmit admit, RSocketRelease release, Ticks handshakeTimeout);
 
 /**
     Set the socket custom configuration callback
@@ -4730,7 +4825,9 @@ PUBLIC void rSetSocketCustom(RSocketCustom custom);
     @param ca Certificate authority to use when verifying peer connections
     @param key Private key for the certificate
     @param cert Certificate to use for TLS
-    @param revoke List of revoked certificates
+    @param revoke File of certificate revocation lists. When set, every certificate in the peer's chain must be
+        covered: the file must hold the list of each issuing CA, intermediates included, or a certificate
+        from an issuer without a list is refused.
     @stability Evolving
  */
 PUBLIC void rSetSocketDefaultCerts(cchar *ca, cchar *key, cchar *cert, cchar *revoke);
@@ -4764,6 +4861,8 @@ PUBLIC void rSetSocketDefaultCiphers(cchar *ciphers);
     @param sp Socket object returned from rAllocSocket
     @param fmt Printf style format string
     @param ... Args for fmt
+    @return R_ERR_CANT_COMPLETE, which means the socket was freed. Callers must not return it for a failure on a live
+        socket: return a code such as R_ERR_CANT_CONNECT or R_ERR_BAD_ARGS instead.
     @stability Evolving
  */
 PUBLIC int rSetSocketError(RSocket *sp, cchar *fmt, ...) PRINTF_ATTRIBUTE(2, 3);
@@ -4824,7 +4923,9 @@ PUBLIC void rSetSocketWaitMask(RSocket *sp, int64 mask, Ticks deadline);
     Write to a socket until a deadline is reached
     @description Write a block of data to a socket until a deadline is reached. This may return having written less
         than the required bytes if the deadline is reached. This call will yield the current fiber and resume
-        the main fiber. When data is available, the fiber will resume.
+        the main fiber. When data is available, the fiber will resume. After a fiber has written 64K without
+        waiting (ME_SOCKET_BURST), the write yields once so that a peer that keeps up cannot keep the other
+        fibers and the event loop from running.
     @pre Must be called from a fiber.
     @param sp Socket object returned from rAllocSocket
     @param buf Reference to a block to write to the socket
@@ -4833,6 +4934,8 @@ PUBLIC void rSetSocketWaitMask(RSocket *sp, int64 mask, Ticks deadline);
     @return A count of bytes actually written. Return a negative error code on errors and if the socket cannot
         absorb any more data. If the transport is saturated, will return a negative error and rGetSocketError()
         returns EAGAIN or EWOULDBLOCK.
+    @return R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch
+        the socket.
     @stability Evolving
  */
 PUBLIC ssize rWriteSocket(RSocket *sp, cvoid *buf, size_t bufsize, Ticks deadline);
@@ -4861,7 +4964,8 @@ PUBLIC ssize rWriteSocketSync(RSocket *sp, cvoid *buf, size_t len);
         data is transferred directly from the file to the socket without copying through user
         space. Elsewhere the same transfer is made by a read and write loop, so callers have one
         API on every platform. Test ME_HAS_SENDFILE to learn whether the transfer is zero-copy.
-        Zero-copy is used only for non-TLS connections.
+        Zero-copy is used only for non-TLS connections. The transfer yields after each ME_SOCKET_BURST
+        bytes sent without waiting. If the file ends before len bytes, the short count is returned.
     @param sock RSocket pointer. Uses sock->wait if present for efficient I/O waiting.
     @param fd File descriptor of the file to send.
     @param offset File offset to start sending from.
@@ -4870,6 +4974,8 @@ PUBLIC ssize rWriteSocketSync(RSocket *sp, cvoid *buf, size_t len);
         Use zero for no deadline, but note a peer that stops reading will then block the fiber
         indefinitely.
     @return The number of bytes sent, or a negative error code on failure.
+    @return R_ERR_CANT_COMPLETE if another fiber freed the socket while this call waited: the caller must not touch
+        the socket.
     @stability Evolving
  */
 PUBLIC ssize rSendFile(RSocket *sock, int fd, Offset offset, size_t len, Ticks deadline);

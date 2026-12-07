@@ -1,9 +1,9 @@
 /*
     user-revocation.tst.c - A change to the User table takes effect at once
 
-    A demoted or removed user's sessions stop authenticating, the next login carries the role the
-    database now holds, a later user of a removed name does not inherit its sessions, and a database
-    user cannot log in under the name of a credentialed web.json5 user.
+    A demoted, removed, renamed or re-passworded user's sessions stop authenticating, the next login carries
+    the current role, a later user of a removed name does not inherit its sessions, and a database user cannot
+    log in under the name of a credentialed web.json5 user.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -87,6 +87,53 @@ static void testRevocation(void)
 }
 
 /*
+    A password change or a rename ends the sessions made under the old credentials, with the role unchanged
+ */
+static void testCredentialChange(void)
+{
+    char *admin, *first, *second, *role, *hash, *newHash, *cookie;
+
+    admin = loginAdmin();
+    tnotnull(admin);
+    if (!admin) {
+        return;
+    }
+    hash = makeHash("carol", CAROL_PASSWORD);
+    teqi(changeUser(admin, "carol", "user", hash, 0), 200);
+
+    //  Password change: the open session stops authenticating
+    first = loginCarol();
+    tnotnull(first);
+    role = whoami(first);
+    tmatch(role, "user");
+    rFree(role);
+    newHash = makeHash("carol", "carol-new-pw");
+    teqi(changeUser(admin, "carol", NULL, newHash, 0), 200);
+    role = whoami(first);
+    tnull(role, "A password change must end the user's sessions");
+    rFree(role);
+
+    //  Rename: the session made under the old name stops authenticating
+    teqi(changeUser(admin, "carol", NULL, hash, 0), 200);
+    second = loginCarol();
+    tnotnull(second);
+    teqi(changeUserName(admin, "carol", "dave", NULL, NULL, 0), 200);
+    role = whoami(second);
+    tnull(role, "A rename must end the sessions made under the old name");
+    rFree(role);
+    cookie = NULL;
+    teqi(postLogin("carol", CAROL_PASSWORD, NULL, &cookie), 401, "The old name must not log in after a rename");
+    rFree(cookie);
+
+    teqi(changeUser(admin, "dave", NULL, NULL, 1), 200);
+    rFree(first);
+    rFree(second);
+    rFree(newHash);
+    rFree(hash);
+    rFree(admin);
+}
+
+/*
     "ops" is a credentialed user in web.json5. A database user of the same name cannot log in as it.
  */
 static void testCollision(void)
@@ -112,6 +159,7 @@ static void fiberMain(void *data)
 {
     if (scenarioSetup()) {
         testRevocation();
+        testCredentialChange();
         testCollision();
     }
     rStop();

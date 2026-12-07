@@ -1,15 +1,8 @@
 /*
     upload-large.tst.c - Multipart uploads whose body spans several socket reads
 
-    A small upload arrives in one buffer, so the whole terminating boundary is always present and
-    the handler can write everything up to it. A file larger than the read buffer does not: each
-    read may end part way through what could be the start of the boundary, so the handler has to
-    hold back the trailing bytes that might be a partial boundary and write them only once the
-    next read proves they are not. That hold-back is getUploadDataLength, and only a multi-read
-    upload reaches it.
-
-    Payloads containing "-" are used deliberately: the boundary begins with "-", so they make the
-    hold-back search match repeatedly inside ordinary file data.
+    Exercises the partial-boundary hold-back in getUploadDataLength, which only a multi-read upload
+    reaches. Payloads containing "-" make the search match repeatedly inside file data.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -101,14 +94,14 @@ static void checkRoundTrip(cchar *name, size_t size, bool dashes)
 
     if (status == 200) {
         SFMT(path, "tmp/%s", name);
-        //  The upload must be stored whole - a truncated hold-back would show as a short file
+        //  The upload must be stored whole
         teqz((size_t) rGetFileSize(path), size);
 
         stored = rReadFile(path, &storedLen);
         tnotnull(stored);
         if (stored) {
             teqz(storedLen, size);
-            //  Content must be unchanged - a mishandled partial boundary corrupts the interior
+            //  Content must be unchanged
             teqi(memcmp(stored, payload, size), 0);
             rFree(stored);
         }
@@ -194,7 +187,7 @@ static void testUploadPartOverLimit(void)
 
     host = startTestHost("{ web: { documents: './site', listen: ['http://:4876'], "
                          "limits: { body: '8K', upload: '1K' }, "
-                         "routes: [ { match: '/test/', handler: 'action' }, {} ] } }");
+                         "routes: [ { match: '/test/', handler: 'action', upload: true }, {} ] } }");
     if (!host) {
         return;
     }

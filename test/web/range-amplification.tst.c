@@ -1,10 +1,7 @@
 /*
-    range-amplification.tst.c - Range count limit and coalescing (web issue 12)
+    range-amplification.tst.c - Range count limit and coalescing
 
-    Every range in a Range header used to be served in full, so a 7 KB header repeating "0-99"
-    fifteen hundred times over a 100-byte file produced a 327 KB response: a 3000x amplifier
-    available to any anonymous client. The header is now bounded in range count (past the cap it
-    is ignored and the document served whole, which the file size bounds) and overlapping or
+    Past the range count cap the header is ignored and the document served whole. Overlapping or
     adjacent ranges are coalesced, so the bytes served never exceed the file.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.

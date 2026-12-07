@@ -1,10 +1,8 @@
 /*
     upload.tst.c - A multipart upload that scales with depth, and one past the upload limit
 
-    The unit app's /api/public/upload fixture reports what the filter staged, so the size
-    assertion is on the server's account of the file, not the client's. After every case the
-    staging directory must be empty: the filter removes each temp file when the request
-    completes, and a staged file that survives a refusal is the disk-exhaustion path.
+    The upload fixture reports what the filter staged, so the size is checked on the server's side.
+    The staging directory must be empty after every case, including refusals.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -17,7 +15,7 @@
 
 /*********************************** Locals ***********************************/
 
-//  KB per depth, below web.limits.upload (20MB in test/utils/agent/web.json5)
+//  KB per depth, below web.limits.upload (20MB)
 static const int SIZES_KB[] = { 8, 32, 128, 512, 1024, 2048, 4096, 8192, 16384, 20000 };
 
 #define UPLOAD_LIMIT (20 * 1024 * 1024)
@@ -126,11 +124,7 @@ static void testUploadOverLimit(void)
     status = upload(UPLOAD_LIMIT + 1, &reported);
     tinfo("  upload %d bytes over the limit answered %d, %d file(s) left in %s", UPLOAD_LIMIT + 1, status,
           stagedFiles(), STAGING);
-    /*
-        The upload filter refuses an oversized part with 414 today; 413 is the status the size
-        of a request body calls for, and the Content-Length check on a PUT already answers it.
-        Either is a refusal, and the file not surviving is the assertion that matters.
-     */
+    //  The upload filter answers 414 for an oversized part; either status is a refusal
     ttrue(status == 413 || status == 414 || status < 0);
     ttrue(stagedFiles() == 0);
 }

@@ -1,10 +1,8 @@
 /*
     scenario.h - Helpers shared by the groups that drive the assembled agent (test/soak, test/stress)
 
-    TestMe compiles each .tst.c on its own, so anything two of them share lives here as static
-    functions. The endpoints come from TM_HTTP and TM_HTTPS, which the group's testme.json5 sets
-    and agent-prep.sh wrote into the agent's configuration, so a test and its server cannot
-    disagree about the port.
+    Shared as static functions since TestMe compiles each .tst.c alone. Endpoints come from TM_HTTP and
+    TM_HTTPS, which agent-prep.sh also writes into the agent's configuration.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -167,15 +165,19 @@ static bool getStats(Stats *stats)
     cchar *body;
     char  url[256];
     bool  ok;
+    int   status;
 
     up = urlAlloc(0);
     ok = 0;
-    if (urlFetch(up, "GET", SFMT(url, "%s/api/public/stats", HTTP), NULL, 0, NULL) == 200) {
+    status = urlFetch(up, "GET", SFMT(url, "%s/api/public/stats", HTTP), NULL, 0, NULL);
+    if (status == 200) {
         body = urlGetResponse(up);
         stats->rssKb = jsonNumber(body, "rss");
         stats->fds = (int) jsonNumber(body, "fds");
         stats->sessions = (int) jsonNumber(body, "sessions");
         ok = stats->rssKb >= 0 && stats->fds >= 0 && stats->sessions >= 0;
+    } else {
+        tinfo("stats fixture answered %d: %s", status, urlGetError(up));
     }
     urlFree(up);
     return ok;

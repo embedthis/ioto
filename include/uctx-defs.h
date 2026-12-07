@@ -33,12 +33,23 @@
 # endif
 #endif
 
+/*
+    x86_64 indirect branch tracking landing pad, emitted only when the toolchain builds with
+    -fcf-protection so this object can claim the IBT property. See uctxAssembly.S.
+ */
+#if defined(__ELF__) && defined(__x86_64__) && defined(__CET__) && (__CET__ & 1)
+# define UCTX_LANDING endbr64;
+#else
+# define UCTX_LANDING
+#endif
+
 #define FUNC(__proc)            \
         .global PROC_NAME(__proc);  \
     .align  2;                  \
         TYPE(__proc)                \
         ENT(__proc)                 \
         PROC_NAME(__proc) :              \
+            UCTX_LANDING            \
             SETUP_FRAME(__proc)
 #ifdef __clang__
 #define END(__proc)

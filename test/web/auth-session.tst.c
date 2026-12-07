@@ -1,10 +1,8 @@
 /*
     auth-session.tst.c - Unit tests for session-backed request authentication
 
-    webAuthenticate resolves a request to a user from the session cookie alone. These exercise
-    that path directly against a WebHost: login establishes the session, a second request
-    presenting the same cookie is authenticated from it, and the session is re-checked against
-    the live user table so a role change or a deleted user revokes access.
+    Login establishes a session, a later request with its cookie is authenticated from it, and a
+    role change or deleted user revokes it.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -105,8 +103,8 @@ static void testLoginRefused(WebHost *host)
     freeTestWeb(web);
 
     /*
-        An unknown user is created on demand with the requested role - this is the hook for
-        applications that keep their users in a database rather than in web.json5.
+        An unknown user is created on demand with the requested role, for applications that keep
+        their users in a database.
      */
     web = allocTestWeb(host, NULL);
     ttrue(webLogin(web, "newcomer", "user"));
@@ -148,7 +146,7 @@ static void testAuthenticateFromCookie(WebHost *host)
     tfalse(webCan(web, "billing"));
     tmatch(webGetRole(web), "admin");
 
-    //  The result is cached - a second call does not redo the work
+    //  The result is cached
     ttrue(webAuthenticate(web));
     ttrue(webIsAuthenticated(web));
     freeTestWeb(web);
@@ -192,8 +190,7 @@ static void testAuthenticateRejected(WebHost *host)
     freeTestWeb(web);
 
     /*
-        A session that exists but carries no username is anonymous - webAddSecurityToken creates
-        exactly this kind of session to hand an XSRF token to a client that has not logged in.
+        A session without a username is anonymous, as webAddSecurityToken creates for an XSRF token
      */
     web = allocTestWeb(host, NULL);
     webGetSecurityToken(web, 0);

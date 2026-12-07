@@ -51,8 +51,8 @@ static void start(void *arg)
 
     /*
         Verify the peer against the agent's root CA bundle. This sample does not call ioInit(),
-        so the tls.authority configured in ioto.json5 is not applied for it.
-    */
+        so the tls.authority configured in ioto.json5 is not applied.
+     */
     urlSetCerts(up, "../../certs/roots.crt", NULL, NULL, NULL);
 
     if (!url) {

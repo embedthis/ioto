@@ -39,6 +39,13 @@ static void testRedactResponse(void)
     result = webRedactHeaders("Cookie-Policy: strict\r\n");
     tmatch(result, "Cookie-Policy: strict\r\n");
     rFree(result);
+
+    //  Whitespace before the colon is how a lenient peer still reads the name
+    result = webRedactHeaders("Authorization : Basic YWxpY2U6c2VjcmV0\r\nCookie\t: s=1\r\n");
+    tfalse(scontains(result, "YWxpY2U6c2VjcmV0") != NULL);
+    tfalse(scontains(result, "s=1") != NULL);
+    tmatch(result, "Authorization : [redacted]\r\nCookie\t: [redacted]\r\n");
+    rFree(result);
 }
 
 static void fiberMain(void *arg)

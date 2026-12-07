@@ -139,9 +139,7 @@ ALIAS(swapcontext, uctx_swapcontext)
 ALIAS(__swapcontext, uctx_swapcontext)
 
 FUNC(uctx_swapcontext)
-	/*
-	    Save caller registers before using scratch registers.
-	 */
+	/* save caller registers before using scratch registers */
 	add	r2, r0, #REG_OFFSET(1)
 	stmia	r2, {r1-r12}
 	str	r13, [r0, #REG_OFFSET(13)]
@@ -3977,4 +3975,21 @@ END(uctx_swapcontext)
  */
 #if defined(__ELF__)
     .section .note.GNU-stack,"",%progbits
+#endif
+
+/*
+    Claim x86_64 IBT so this object does not strip it from a -fcf-protection image (the linker ANDs
+    property notes). Shadow stack is not claimed: the context switch enters the target with push/ret.
+ */
+#if defined(__ELF__) && defined(__x86_64__) && defined(__CET__) && (__CET__ & 1)
+    .section .note.gnu.property,"a"
+    .p2align 3
+    .long 4                         /* name size, "GNU" */
+    .long 16                        /* description size */
+    .long 5                         /* NT_GNU_PROPERTY_TYPE_0 */
+    .asciz "GNU"
+    .long 0xc0000002                /* GNU_PROPERTY_X86_FEATURE_1_AND */
+    .long 4                         /* property size */
+    .long 1                         /* GNU_PROPERTY_X86_FEATURE_1_IBT */
+    .p2align 3
 #endif

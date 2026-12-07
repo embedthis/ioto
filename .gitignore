@@ -9,6 +9,7 @@ XCBuildData/
 
 #   Written by the build and by bin/prepare
 *.o
+/apps/*/build/
 /apps/*/state/
 /state/certs/
 /state/db/
@@ -25,6 +26,14 @@ log.txt
 #   Written by bin/prep-test.sh and by the suite itself
 /test/.test-prepared
 /test/state/
+/test/agent/state/
+/test/auth/state/
+/test/exit/state/
+/test/login-direct/state/
+/test/soak/state/
+/test/stress/state/
+/test/web/site/.env
+/test/web/site/x.bak
 /test/*/certs/
 /test/*/state/certs/
 /test/*/state/db/

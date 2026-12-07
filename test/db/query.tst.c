@@ -261,6 +261,44 @@ static void testFindLimit()
     dbClose(db);
 }
 
+/*
+    Context properties scope reads even when the caller supplies no properties, and context
+    values are enum checked like any other property.
+ */
+static void testContextScopesReads()
+{
+    Db      *db;
+    CDbItem *item;
+    RList   *items;
+
+    db = dbOpen("./db/query-context.db", "./schema.json", DB_OPEN_RESET);
+    tnotnull(db);
+
+    tnotnull(dbCreate(db, "Port", DB_PROPS("id", "a", "name", "a", "status", "online"), NULL));
+    tnotnull(dbCreate(db, "Port", DB_PROPS("id", "b", "name", "b", "status", "offline"), NULL));
+
+    items = dbFind(db, "Port", NULL, NULL);
+    teqi(rGetListLength(items), 2);
+    rFreeList(items);
+
+    dbAddContext(db, "status", "offline");
+    items = dbFind(db, "Port", NULL, NULL);
+    teqi(rGetListLength(items), 1);
+    item = rGetItem(items, 0);
+    tmatch(dbField(item, "id"), "b");
+    rFreeList(items);
+
+    item = dbFindOne(db, "Port", NULL, NULL);
+    tnotnull(item);
+    tmatch(dbField(item, "id"), "b");
+
+    //  A context value outside the enum fails the call
+    dbAddContext(db, "status", "bogus");
+    tnull(dbFindOne(db, "Port", NULL, NULL));
+    tnotnull(dbGetError(db));
+    dbClose(db);
+}
+
 int main(void)
 {
     rInit(0, 0);
@@ -271,6 +309,7 @@ int main(void)
     testNestedMatching();
     testWhereBlocksUpdate();
     testFindLimit();
+    testContextScopesReads();
 
     rTerm();
 }

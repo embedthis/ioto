@@ -18,10 +18,25 @@ static void checkPublishedPasswords(WebHost *host);
 static void userChanged(WebHost *host, Db *db, DbModel *model, DbItem *item, DbParams *params, cchar *cmd,
                         int events);
 
-/*
-    The password the 3.1 http template gave its seeded accounts. Its hashes were published.
- */
+//  Password of the accounts seeded by older http templates, whose hashes were published
 #define PUBLISHED_PASSWORD "demo"
+
+/*
+    The User row each database login was made from, keyed by row id. The User callback receives only the new
+    row, so this is what tells it the username or password a cached web user and its sessions were made with.
+ */
+typedef struct DbLogin {
+    char *username;
+    char *password;
+} DbLogin;
+
+static RHash *dbLogins;
+
+static void forgetLogin(cchar *id);
+static void checkLoginChange(WebHost *host, Db *db, DbModel *model, DbItem *item, DbParams *params, cchar *cmd,
+                             int events);
+static void rememberLogin(const DbItem *user);
+static void watchUsers(WebHost *host);
 #endif
 
 /************************************* Code ***********************************/
@@ -75,10 +90,8 @@ PUBLIC int ioInitWeb(void)
     }
     ioto->webHost = webHost;
 #if SERVICES_DATABASE
-    if (ioto->db && jsonGet(ioto->config, 0, "web.auth.login", 0)) {
-        //  The User table is the source of truth: a change drops the cached web user and its sessions
-        dbAddCallback(ioto->db, (DbCallbackProc) userChanged, "User", webHost, DB_ON_CHANGE);
-        checkPublishedPasswords(webHost);
+    if (jsonGet(ioto->config, 0, "web.auth.login", 0)) {
+        watchUsers(webHost);
     }
 #endif
     return 0;
@@ -91,6 +104,11 @@ PUBLIC void ioTermWeb(void)
         if (ioto->db) {
             dbRemoveCallback(ioto->db, (DbCallbackProc) userChanged, "User", ioto->webHost);
         }
+        while (dbLogins && rGetHashLength(dbLogins) > 0) {
+            forgetLogin(rGetNextName(dbLogins, 0)->name);
+        }
+        rFreeHash(dbLogins);
+        dbLogins = 0;
 #endif
         webStopHost(ioto->webHost);
         webFreeHost(ioto->webHost);
@@ -160,8 +178,14 @@ PUBLIC ssize webWriteItems(Web *web, RList *items)
     buf = rAllocBuf(0);
     rPutCharToBuf(buf, '[');
     for (ITERATE_ITEMS(items, item, index)) {
-        if (!item || (str = jsonToString(dbJson(item), 0, NULL, JSON_JSON)) == 0) {
+        if (!item) {
             continue;
+        }
+        if ((str = jsonToString(dbJson(item), 0, NULL, JSON_JSON)) == 0) {
+            //  Never send a list silently missing the items that could not be serialized
+            rFreeBuf(buf);
+            webError(web, 500, "Cannot serialize response");
+            return R_ERR_WONT_FIT;
         }
         if (rGetBufLength(buf) > 1) {
             rPutCharToBuf(buf, ',');
@@ -201,7 +225,7 @@ PUBLIC ssize webWriteValidatedItems(Web *web, RList *items, cchar *sigKey)
 {
     Json   *signatures;
     DbItem *item;
-    ssize  index;
+    ssize  index, rc;
     int    sid;
 
     if (!items) {
@@ -209,8 +233,9 @@ PUBLIC ssize webWriteValidatedItems(Web *web, RList *items, cchar *sigKey)
     }
     signatures = web->host->signatures;
     if (!signatures) {
-        rError("web", "Missing signatures or signature ID");
-        return 0;
+        rc = webWriteItems(web, items);
+        webFinalize(web);
+        return rc;
     }
     if (sigKey) {
         sid = jsonGetId(signatures, 0, sigKey);
@@ -259,6 +284,7 @@ PUBLIC void webLoginUser(Web *web)
         webWriteResponse(web, 429, "Too many failed logins");
         return;
     }
+    watchUsers(web->host);
     username = webGetVar(web, "username", 0);
     password = webGetVar(web, "password", 0);
     user = username ? dbFindOne(ioto->db, "User", DB_PROPS("username", username), DB_PARAMS()) : 0;
@@ -285,13 +311,14 @@ PUBLIC void webLoginUser(Web *web)
     if (!webLogin(web, username, role)) {
         webWriteResponse(web, 400, "Unknown user role");
     } else {
+        rememberLogin(user);
         webRedirectLocal(web, 302, "/");
     }
 }
 
 PUBLIC void webLogoutUser(Web *web)
 {
-    // Require POST so links and images cannot log users out.
+    //  Require POST so links and images cannot log users out
     if (!smatch(web->method, "POST")) {
         webError(web, 405, "Logout requires POST");
         return;
@@ -301,14 +328,92 @@ PUBLIC void webLogoutUser(Web *web)
 }
 
 /*
-    A changed or removed User row drops the cached web user, which destroys its sessions. The next login
-    rebuilds it with the role the database now holds. Users defined in web.json5 are not database users.
+    User changes invalidate cached logins and sessions. Applications that install webLoginUser
+    directly start the watch on first use.
  */
-static void userChanged(WebHost *host, Db *db, DbModel *model, DbItem *item, DbParams *params, cchar *cmd,
-                        int events)
+static void watchUsers(WebHost *host)
 {
+    if (dbLogins || !ioto->db) {
+        return;
+    }
+    dbLogins = rAllocHash(0, R_TEMPORAL_NAME);
+    dbAddCallback(ioto->db, (DbCallbackProc) userChanged, "User", host, DB_ON_CHANGE);
+    checkPublishedPasswords(host);
+}
+
+static void rememberLogin(const DbItem *user)
+{
+    DbLogin *login;
+    cchar   *id;
+
+    if (!dbLogins || (id = dbField(user, "id")) == 0) {
+        return;
+    }
+    forgetLogin(id);
+    login = rAllocType(DbLogin);
+    login->username = sclone(dbField(user, "username"));
+    login->password = sclone(dbField(user, "password"));
+    rAddName(dbLogins, id, login, 0);
+}
+
+static void forgetLogin(cchar *id)
+{
+    DbLogin *login;
+    char    *key;
+
+    if (!dbLogins || !id || (login = rLookupName(dbLogins, id)) == 0) {
+        return;
+    }
+    key = sclone(id);
+    rRemoveName(dbLogins, key);
+    rFree(key);
+    rFree(login->username);
+    rFree(login->password);
+    rFree(login);
+}
+
+/*
+    Drop every cached application-managed web user that no User row of the same name and role backs. This
+    covers sessions made by application code calling webLogin directly, which rememberLogin never sees.
+ */
+static void reconcileUsers(WebHost *host, Db *db)
+{
+    WebUser      *user;
+    const DbItem *row;
+    RList        *stale;
+    RName        *np;
+    char         *name;
+    int          next;
+
+    stale = rAllocList(0, R_DYNAMIC_VALUE);
+    for (ITERATE_NAMES(host->users, np)) {
+        user = np->value;
+        if (webUserHasCredential(user)) {
+            continue;
+        }
+        row = dbFindOne(db, "User", DB_PROPS("username", user->username), NULL);
+        if (!row || !smatch(user->role, dbField(row, "role"))) {
+            rAddItem(stale, sclone(user->username));
+        }
+    }
+    for (ITERATE_ITEMS(stale, name, next)) {
+        webRemoveUser(host, name);
+    }
+    rFreeList(stale);
+}
+
+/*
+    A User row whose username, password or role changes, or that is removed, drops the cached web user made
+    from it, which destroys its sessions. The next login rebuilds it from what the database now holds.
+    Users defined in web.json5 are not database users.
+ */
+static void checkLoginChange(WebHost *host, Db *db, DbModel *model, DbItem *item, DbParams *params, cchar *cmd,
+                             int events)
+{
+    DbLogin *login;
     WebUser *user;
-    cchar   *username;
+    cchar   *id, *username;
+    bool    changed;
 
     (void) db;
     (void) model;
@@ -318,31 +423,55 @@ static void userChanged(WebHost *host, Db *db, DbModel *model, DbItem *item, DbP
     if (!smatch(cmd, "remove")) {
         checkPublishedPassword(host, item);
     }
-    if (smatch(cmd, "create") || (username = dbField(item, "username")) == 0) {
+    if (smatch(cmd, "create")) {
+        return;
+    }
+    id = dbField(item, "id");
+    login = id ? rLookupName(dbLogins, id) : 0;
+    if ((username = login ? login->username : dbField(item, "username")) == 0) {
         return;
     }
     if ((user = webLookupUser(host, username)) == 0 || webUserHasCredential(user)) {
+        forgetLogin(id);
         return;
     }
-    if (smatch(cmd, "remove") || !smatch(user->role, dbField(item, "role"))) {
+    changed = smatch(cmd, "remove") || !smatch(user->role, dbField(item, "role"));
+    if (login) {
+        changed = changed || !smatch(login->username, dbField(item, "username")) ||
+                  !smatch(login->password, dbField(item, "password"));
+    }
+    if (changed) {
         webRemoveUser(host, username);
+        forgetLogin(id);
     }
 }
 
+static void userChanged(WebHost *host, Db *db, DbModel *model, DbItem *item, DbParams *params, cchar *cmd,
+                        int events)
+{
+    checkLoginChange(host, db, model, item, params, cmd, events);
+    reconcileUsers(host, db);
+}
+
 /*
-    Report an account whose password is the published default. Such an account cannot log in. The 3.1
-    template made its hashes over the bare password; the password utility makes them over username:realm:password.
+    Report an account whose password is the published default. Such an account cannot log in.
+    Older templates hashed the bare password; the password utility hashes username:realm:password.
  */
 static void checkPublishedPassword(WebHost *host, const DbItem *item)
 {
     cchar *hash, *username;
+    bool  published;
 
     username = dbField(item, "username");
     hash = dbField(item, "password");
     if (!username || !hash) {
         return;
     }
-    if (cryptCheckPassword(PUBLISHED_PASSWORD, hash) || webCheckPassword(host, username, PUBLISHED_PASSWORD, hash)) {
+    published = webCheckPassword(host, username, PUBLISHED_PASSWORD, hash);
+#if ME_CRYPT_BCRYPT
+    published = published || cryptCheckPassword(PUBLISHED_PASSWORD, hash);
+#endif
+    if (published) {
         rError("auth", "User \"%s\" has the published default password \"%s\" and cannot log in. "
                "Set a new password or remove the account.", username, PUBLISHED_PASSWORD);
     }

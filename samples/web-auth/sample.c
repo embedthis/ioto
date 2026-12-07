@@ -35,6 +35,10 @@ static void login(Web *web)
     WebUser *user;
     cchar   *password, *username;
 
+    if (webAuthBlocked(web)) {
+        webError(web, 429, "Too many failed logins");
+        return;
+    }
     username = webGetVar(web, "username", 0);
     password = webGetVar(web, "password", 0);
 
@@ -42,6 +46,7 @@ static void login(Web *web)
         (user = webLookupUser(web->host, username)) != 0 && webLogin(web, username, user->role)) {
         webRedirectLocal(web, 302, "/welcome.html");
     } else {
+        webAuthFailed(web);
         rError("app", "Login failed");
         webError(web, 401, "Login failed");
     }

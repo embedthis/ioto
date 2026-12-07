@@ -37,6 +37,18 @@
 
 #include    "web.h"
 
+/*********************************** Locals ***********************************/
+
+//  Preimage of the unknown-user decoy. Short enough for the Blowfish key with any salt the decoy uses.
+#define DECOY_PREIMAGE "decoy"
+
+//  Address parsing and formatting is available when the platform provides inet_pton and the IPv6 macros
+#if ME_WIN_LIKE || defined(IN6_IS_ADDR_V4MAPPED)
+    #define WEB_PARSE_ADDRESS 1
+#else
+    #define WEB_PARSE_ADDRESS 0
+#endif
+
 /********************************** Forwards **********************************/
 
 static int computeUserAbilities(WebHost *host, WebUser *user);
@@ -47,7 +59,6 @@ static void sendAuthChallenge(Web *web, WebRoute *route);
 static WebUser *lookupHttpUser(Web *web);
 #if ME_WEB_AUTH_BASIC
 static bool parseBasicAuth(Web *web);
-static bool verifyPassword(Web *web, WebUser *user);
 static void sendBasicChallenge(Web *web);
 #endif
 #if ME_WEB_AUTH_DIGEST
@@ -59,6 +70,7 @@ static bool validateNonce(Web *web);
 static void sendDigestChallenge(Web *web, WebRoute *route);
 static void cleanupNonces(void *arg);
 static void pruneNonces(WebHost *host);
+static bool haveNonceShare(WebHost *host, cchar *username);
 static ssize nonceUserCount(WebHost *host, cchar *username);
 static void addNonceUser(WebHost *host, cchar *username, ssize delta);
 static Ticks getNonceCleanupPeriod(WebHost *host);
@@ -66,6 +78,11 @@ static bool commitNonce(Web *web);
 static bool parseNc(cchar *nc, uint64 *value);
 #endif
 #endif /* ME_WEB_HTTP_AUTH */
+static bool login(Web *web, cchar *username, cchar *role);
+#if ME_CRYPT_BCRYPT
+static void makeDecoy(WebHost *host, int64 rounds);
+static void raiseDecoyCost(WebHost *host, cchar *password);
+#endif
 
 /************************************ Code ************************************/
 
@@ -176,11 +193,25 @@ PUBLIC cchar *webGetRole(Web *web)
  */
 PUBLIC bool webLogin(Web *web, cchar *username, cchar *role)
 {
-    WebUser *user;
+    char *name, *ability;
+    bool rc;
 
     assert(web);
     assert(username);
     assert(role);
+
+    //  Copy first: the caller may pass the request's or the session's identity, which login frees
+    name = sclone(username);
+    ability = sclone(role);
+    rc = login(web, name, ability);
+    rFree(name);
+    rFree(ability);
+    return rc;
+}
+
+static bool login(Web *web, cchar *username, cchar *role)
+{
+    WebUser *user;
 
     rFree(web->username);
     web->username = 0;
@@ -210,6 +241,8 @@ PUBLIC bool webLogin(Web *web, cchar *username, cchar *role)
         rError("web", "User %s does not have ability %s", username, role);
         return 0;
     }
+    //  One account cannot hold more than its share of the session table
+    webTrimUserSessions(web->host, username, web->host->maxUserSessions - 1);
     if (!webCreateSession(web)) {
         return 0;
     }
@@ -284,20 +317,15 @@ PUBLIC WebUser *webAddUser(WebHost *host, cchar *username, cchar *password, ccha
         return NULL;
     }
     rAddName(host->users, username, user, R_TEMPORAL_NAME);
+#if ME_CRYPT_BCRYPT
+    raiseDecoyCost(host, user->password);
+#endif
     return user;
 }
 
 /*
-    Remove user from authentication database
- */
-/*
-    Invalidate any in-flight request that borrows this user.
-
-    web->user is a borrowed pointer into host->users with no ownership and no invalidation. Ioto is
-    cooperatively scheduled, so a request fiber blocked on I/O resumes to find whatever the user
-    table now holds - and webRemoveUser, webUpdateUser and webAddUser can free the entry while it
-    is blocked. Clearing the borrowed pointer turns a use-after-free into a failed authorization,
-    which is the safe direction.
+    Clear requests that borrow this user. A request fiber blocked on I/O may resume after the user is freed,
+    so it must find a failed authorization rather than a dangling pointer.
  */
 static void invalidateUserRefs(WebHost *host, WebUser *user)
 {
@@ -315,6 +343,9 @@ static void invalidateUserRefs(WebHost *host, WebUser *user)
     }
 }
 
+/*
+    Remove user from authentication database
+ */
 PUBLIC bool webRemoveUser(WebHost *host, cchar *username)
 {
     WebUser *user;
@@ -323,11 +354,7 @@ PUBLIC bool webRemoveUser(WebHost *host, cchar *username)
         return 0;
     }
     if ((user = webLookupUser(host, username)) != 0) {
-        /*
-            Unhook before freeing. The natural call is webRemoveUser(host, user->username), and
-            webFreeUser releases that string - so removing first, on a key that outlives the free,
-            is the only ordering safe for every caller.
-         */
+        //  Copy the key: callers may pass user->username, which webFreeUser releases
         char *key = sclone(username);
         invalidateUserRefs(host, user);
         webDestroyUserSessions(host, key);
@@ -368,12 +395,15 @@ PUBLIC bool webUpdateUser(WebHost *host, cchar *username, cchar *password, cchar
         }
         rFree(user->password);
         user->password = value;
+#if ME_CRYPT_BCRYPT
+        raiseDecoyCost(host, user->password);
+#endif
     }
     if (role) {
         value = sclone(role);
         rFree(user->role);
         user->role = value;
-        rFreeHash(user->abilities);   //  An RHash - rFree would leak the table
+        rFreeHash(user->abilities);   //  An RHash: rFree would leak the table
         user->abilities = rAllocHash(0, 0);
         if (computeUserAbilities(host, user) < 0) {
             // User downgraded with no abilities and new role
@@ -392,7 +422,7 @@ PUBLIC void webFreeUser(WebUser *user)
         rFree(user->username);
         rFree(user->password);
         rFree(user->role);
-        rFreeHash(user->abilities);   //  An RHash - rFree would leak the table
+        rFreeHash(user->abilities);   //  An RHash: rFree would leak the table
         rFree(user);
     }
 }
@@ -495,12 +525,8 @@ static int expandRole(WebHost *host, cchar *roleName, RHash *abilities)
     config = host->config;
 
     /*
-        Validate the role exists BEFORE granting it. Adding roleName to the abilities set first meant
-        that when the name did not resolve, expandRole still returned failure but left the unverified
-        name behind as a granted ability; webUpdateUser does not roll back on failure, so a role update
-        reported as failed could silently leave the user holding an attacker/caller-chosen ability.
-        Adding only after the lookup succeeds still marks the role visited before the recursion below,
-        so cyclic role graphs remain safe.
+        Validate the role exists before granting it: a failed update is not rolled back, so an unresolved name
+        must not be left behind as an ability. Marking it before recursing keeps cyclic role graphs safe.
      */
     if ((roleId = jsonGetId(config, host->roles, roleName)) < 0) {
         rError("web", "Cannot find role %s", roleName);
@@ -537,11 +563,140 @@ typedef struct WebAuthFailures {
     int count;                  /* Failures in the period */
 } WebAuthFailures;
 
-static bool getClientAddress(Web *web, char *ip, size_t ipLen)
+/*
+    Reduce an X-Forwarded-For entry to its address in canonical form, written to ip only on success.
+    Some proxies append "address:port" or "[address]:port". The port changes per connection, so it is
+    not part of the client's identity. An entry that is not an address leaves ip unchanged.
+ */
+static bool canonicalForwardedAddress(cchar *entry, char *ip, size_t ipLen)
 {
-    int port;
+    char   buf[64], *host, *cp;
+    size_t len;
+#if WEB_PARSE_ADDRESS
+    struct in_addr  addr4;
+    struct in6_addr addr6;
+#endif
 
-    return rGetSocketPeer(web->sock, ip, ipLen, &port) == 0 && *ip;
+    entry += sspn(entry, " \t");
+    for (len = slen(entry); len > 0 && (entry[len - 1] == ' ' || entry[len - 1] == '\t'); len--) {}
+    if (len == 0 || len >= sizeof(buf)) {
+        return 0;
+    }
+    sncopy(buf, sizeof(buf), entry, len);
+    host = buf;
+    if (*host == '[') {
+        if ((cp = schr(++host, ']')) == 0) {
+            return 0;
+        }
+        *cp++ = '\0';
+        if (*cp && (*cp != ':' || !cp[1] || cp[1 + sspn(&cp[1], "0123456789")])) {
+            return 0;
+        }
+    } else if ((cp = schr(host, ':')) != 0 && !schr(&cp[1], ':')) {
+        //  A single colon is an IPv4 address and port
+        *cp++ = '\0';
+        if (!*cp || cp[sspn(cp, "0123456789")]) {
+            return 0;
+        }
+    }
+#if WEB_PARSE_ADDRESS
+    if (inet_pton(AF_INET, host, &addr4) == 1) {
+        return inet_ntop(AF_INET, &addr4, ip, (socklen_t) ipLen) != 0;
+    }
+    if (inet_pton(AF_INET6, host, &addr6) == 1) {
+        if (IN6_IS_ADDR_V4MAPPED(&addr6)) {
+            return inet_ntop(AF_INET, &addr6.s6_addr[12], ip, (socklen_t) ipLen) != 0;
+        }
+        return inet_ntop(AF_INET6, &addr6, ip, (socklen_t) ipLen) != 0;
+    }
+    return 0;
+#else
+    len = slen(host);
+    if (len == 0 || len >= ipLen || host[sspn(host, "0123456789abcdefABCDEF.:")] || !sspn(host, "0123456789")) {
+        return 0;
+    }
+    scopy(ip, ipLen, host);
+    return 1;
+#endif
+}
+
+/*
+    The peer address, or when the peer is a configured proxy (web.proxies), the address that proxy
+    appended to the last X-Forwarded-For field. Entries before it are client supplied. An entry that is
+    not an address is ignored and the proxy's address is used.
+ */
+PUBLIC bool webGetClientAddress(Web *web, char *ip, size_t ipLen)
+{
+    cchar *key, *value, *forwarded, *last;
+    int   port;
+
+    if (!web || !ip || rGetSocketPeer(web->sock, ip, ipLen, &port) < 0 || !*ip) {
+        return 0;
+    }
+    if (!webIsTrustedProxy(web->host, ip)) {
+        return 1;
+    }
+    forwarded = 0;
+    for (key = value = 0; webGetNextHeader(web, &key, &value); ) {
+        if (scaselessmatch(key, "x-forwarded-for")) {
+            forwarded = value;
+        }
+    }
+    if (!forwarded) {
+        return 1;
+    }
+    last = srchr(forwarded, ',');
+    last = last ? last + 1 : forwarded;
+    canonicalForwardedAddress(last, ip, ipLen);
+    return 1;
+}
+
+PUBLIC bool webIsTrustedProxy(WebHost *host, cchar *address)
+{
+    JsonNode *child;
+
+    if (!host || !address || host->proxies < 0) {
+        return 0;
+    }
+    for (ITERATE_JSON_ID(host->config, host->proxies, child, id)) {
+        if (smatch(child->value, address)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
+    Key per-client accounting by client address. An IPv6 client is keyed by its /64 prefix: one subscriber
+    commonly holds a whole /64, so a per-address key would let it choose a fresh address per attempt.
+ */
+PUBLIC bool webGetAddressKey(cchar *address, char *key, size_t keyLen)
+{
+#if WEB_PARSE_ADDRESS
+    struct in6_addr addr;
+#endif
+
+    if (!address || !*address || slen(address) >= keyLen) {
+        return 0;
+    }
+#if WEB_PARSE_ADDRESS
+    if (schr(address, ':') && inet_pton(AF_INET6, address, &addr) == 1 && !IN6_IS_ADDR_V4MAPPED(&addr)) {
+        memset(&addr.s6_addr[8], 0, 8);
+        return inet_ntop(AF_INET6, &addr, key, (socklen_t) keyLen) != 0;
+    }
+#endif
+    scopy(key, keyLen, address);
+    return 1;
+}
+
+PUBLIC bool webGetClientKey(Web *web, char *ip, size_t ipLen)
+{
+    char address[64];
+
+    if (!webGetClientAddress(web, address, sizeof(address))) {
+        return 0;
+    }
+    return webGetAddressKey(address, ip, ipLen);
 }
 
 /*
@@ -558,27 +713,60 @@ static WebAuthFailures *lookupFailures(WebHost *host, cchar *ip)
     return fp;
 }
 
+/*
+    Return the failures shared by every address without a record. A live record evicted to make room
+    keeps counting here, so rotating through more addresses than the table holds cannot reset a count.
+ */
+static int overflowFailures(WebHost *host)
+{
+    if (host->overflowFailures && rGetTicks() - host->overflowStart >= host->failurePeriod) {
+        host->overflowFailures = 0;
+    }
+    return host->overflowFailures;
+}
+
+/*
+    Remove expired records. If none has expired, remove the oldest so a new address is always counted,
+    and carry its failures into the overflow count that addresses without a record share.
+ */
 static void pruneFailures(WebHost *host)
 {
     WebAuthFailures *fp;
     RName           *np;
     RList           *expired;
-    Ticks           now;
+    Ticks           now, oldestStart;
     cchar           *ip;
+    char            *oldest;
     int             next;
 
     expired = rAllocList(0, 0);
     now = rGetTicks();
+    oldest = 0;
+    oldestStart = 0;
     for (ITERATE_NAMES(host->authFailures, np)) {
         fp = np->value;
         if (now - fp->start >= host->failurePeriod) {
             rAddItem(expired, sclone(np->name));
+        } else if (!oldest || fp->start < oldestStart) {
+            rFree(oldest);
+            oldest = sclone(np->name);
+            oldestStart = fp->start;
         }
+    }
+    if (rGetListLength(expired) == 0 && oldest) {
+        if (overflowFailures(host) == 0) {
+            host->overflowStart = now;
+        }
+        fp = rLookupName(host->authFailures, oldest);
+        host->overflowFailures += fp->count;
+        rAddItem(expired, oldest);
+        oldest = 0;
     }
     for (ITERATE_ITEMS(expired, ip, next)) {
         rRemoveName(host->authFailures, ip);
         rFree((char*) ip);
     }
+    rFree(oldest);
     rFreeList(expired);
 }
 
@@ -587,11 +775,13 @@ PUBLIC bool webAuthBlocked(Web *web)
     WebAuthFailures *fp;
     char            ip[64];
 
-    if (!web || web->host->maxFailures <= 0 || !getClientAddress(web, ip, sizeof(ip))) {
+    if (!web || web->host->maxFailures <= 0 || !webGetClientKey(web, ip, sizeof(ip))) {
         return 0;
     }
-    fp = lookupFailures(web->host, ip);
-    return fp && fp->count >= web->host->maxFailures;
+    if ((fp = lookupFailures(web->host, ip)) != 0) {
+        return fp->count >= web->host->maxFailures;
+    }
+    return overflowFailures(web->host) >= web->host->maxFailures;
 }
 
 PUBLIC void webAuthFailed(Web *web)
@@ -600,17 +790,13 @@ PUBLIC void webAuthFailed(Web *web)
     WebAuthFailures *fp;
     char            ip[64];
 
-    if (!web || web->host->maxFailures <= 0 || !getClientAddress(web, ip, sizeof(ip))) {
+    if (!web || web->host->maxFailures <= 0 || !webGetClientKey(web, ip, sizeof(ip))) {
         return;
     }
     host = web->host;
     if ((fp = lookupFailures(host, ip)) == 0) {
         if (rGetHashLength(host->authFailures) >= ME_WEB_MAX_AUTH_CLIENTS) {
             pruneFailures(host);
-            if (rGetHashLength(host->authFailures) >= ME_WEB_MAX_AUTH_CLIENTS) {
-                rTrace("auth", "Too many clients with authentication failures to track");
-                return;
-            }
         }
         fp = rAllocType(WebAuthFailures);
         fp->start = rGetTicks();
@@ -641,7 +827,11 @@ PUBLIC bool webHttpAuthenticate(Web *web)
 {
     WebUser  *user;
     WebRoute *route;
-    cchar    *algorithm, *requiredAuthType, *uri;
+    cchar    *requiredAuthType;
+#if ME_WEB_AUTH_DIGEST
+    cchar    *algorithm, *uri;
+    bool     stale;
+#endif
 
     if (!web) {
         return 0;
@@ -659,6 +849,19 @@ PUBLIC bool webHttpAuthenticate(Web *web)
     }
     //  Determine required auth type (route overrides host default)
     requiredAuthType = route->authType ? route->authType : web->host->authType;
+
+    /*
+        A trim or rewrite target authorizes the same request again. Its credentials were verified on
+        the first route and a Digest nonce count is spent, so only the scheme is checked here.
+        authorizeRoute applies the target's role.
+     */
+    if (web->httpAuthenticated) {
+        if (requiredAuthType && !scaselessmatch(requiredAuthType, web->authType)) {
+            sendAuthChallenge(web, route);
+            return 0;
+        }
+        return 1;
+    }
 
     //  Parse and verify credentials based on auth type
 #if ME_WEB_AUTH_BASIC
@@ -680,11 +883,9 @@ PUBLIC bool webHttpAuthenticate(Web *web)
             sendAuthChallenge(web, route);
             return 0;
         }
-        /*
-            Use dummy credentials for unknown users to reduce timing differences.
-         */
+        //  An unknown user is checked against the decoy so the time taken does not reveal it
         user = lookupHttpUser(web);
-        if (!verifyPassword(web, user ? user : &web->host->dummyUser) || !user) {
+        if (!webCheckPassword(web->host, web->username, web->password, user ? user->password : 0) || !user) {
             webAuthFailed(web);
             sendAuthChallenge(web, route);
             return 0;
@@ -694,6 +895,8 @@ PUBLIC bool webHttpAuthenticate(Web *web)
         rFree(web->role);
         web->role = sclone(user->role);
         web->authenticated = 1;
+        web->authChecked = 1;
+        web->httpAuthenticated = 1;
         return 1;
     }
 #endif
@@ -727,16 +930,16 @@ PUBLIC bool webHttpAuthenticate(Web *web)
             return 0;
         }
         /*
-            Validate the nonce and check the nonce count, without recording anything yet. The
-            replay state is committed only once the digest has verified, below. Every failure from
-            here to that point leaves the tracking entry exactly as it was: an unauthenticated
-            request must not be able to advance, create or delete replay state, or a captured
-            request could be replayed by first sending a bad one to reset the nonce.
+            Check the nonce without recording it. Replay state is committed only after the digest verifies,
+            so an unauthenticated request cannot reset a nonce to enable a replay.
          */
-        if (!validateNonce(web)) {
+        if (!validateNonce(web) && !web->staleNonce) {
             sendAuthChallenge(web, route);
             return 0;
         }
+        //  Only a verified digest may report the nonce as stale
+        stale = web->staleNonce;
+        web->staleNonce = 0;
         /*
             Enforce URI binding to the actual request-target
          */
@@ -759,6 +962,15 @@ PUBLIC bool webHttpAuthenticate(Web *web)
             sendAuthChallenge(web, route);
             return 0;
         }
+        /*
+            RFC 7616 3.3: the credentials are good but the nonce has expired. The challenge says so with
+            stale=true, and the client retries with a fresh nonce without asking the user again.
+         */
+        if (stale) {
+            web->staleNonce = 1;
+            sendAuthChallenge(web, route);
+            return 0;
+        }
         //  The request is authentic - record its nonce count so it cannot be replayed
         if (!commitNonce(web)) {
             sendAuthChallenge(web, route);
@@ -774,6 +986,8 @@ PUBLIC bool webHttpAuthenticate(Web *web)
         rFree(web->role);
         web->role = sclone(user->role);
         web->authenticated = 1;
+        web->authChecked = 1;
+        web->httpAuthenticated = 1;
         return 1;
     }
 #endif
@@ -819,7 +1033,10 @@ static void sendAuthChallenge(Web *web, WebRoute *route)
 #endif
 }
 
+#endif /* ME_WEB_HTTP_AUTH */
+
 /******************************** Helper Functions ****************************/
+//  Stored-password helpers serve application logins too, so they do not depend on HTTP authentication
 /*
     Compute hash of string using specified algorithm
     Returns hex-encoded hash string
@@ -850,17 +1067,8 @@ PUBLIC char *webHash(cchar *str, cchar *algorithm)
 }
 
 /*
-    Free a hash preimage.
-
-    Every preimage below is built with sfmt rather than SFMT into a fixed buffer. SFMT truncates
-    silently, and these preimages are assembled from client-supplied username, uri, nonce, nc and
-    cnonce: two inputs differing only past the truncation point produce the same hash, which in a
-    credential comparator is a collision the attacker chooses. An allocated buffer cannot truncate,
-    and this is at most one allocation per authentication - nothing next to the SHA-256 that follows.
-
-    The buffer holds the plaintext password on the stored-password paths and HA1 on the digest
-    paths, so clear it rather than leaving it in freed heap. Written through a volatile pointer so
-    the compiler cannot drop the stores as dead.
+    Clear and free a hash preimage, which may hold a password or HA1. Preimages are allocated with sfmt, not
+    SFMT, because silent truncation of client input would let distinct credentials hash alike.
  */
 static void freePreimage(char *buf)
 {
@@ -900,41 +1108,15 @@ PUBLIC char *webHashPassword(WebHost *host, cchar *username, cchar *password)
 }
 
 /*
-    Compare a plain-text password against a stored password hash.
-
-    This is the single definition of the stored password format. A stored hash may carry an
-    algorithm prefix - "BF1:", "MD5:" or "SHA256:" - which selects how it is verified; without a
-    prefix the host's configured algorithm is used, which is the legacy form. HTTP Basic,
-    webVerifyUserPassword and application logins all go through here, so they cannot drift apart.
-
-    A null stored value is an unknown user: verify against the decoy so the cost matches a known user.
+    Compare a password preimage against a stored hash in a hash format (not bcrypt).
     Comparison is constant time via cryptMatch to avoid leaking the hash through timing.
  */
-PUBLIC bool webCheckPassword(WebHost *host, cchar *username, cchar *password, cchar *stored)
+static bool matchStoredHash(WebHost *host, cchar *buf, cchar *stored)
 {
-    char  *buf, *encoded;
-    cchar *algorithm, *realm;
-    bool  match, known;
+    char  *encoded;
+    cchar *algorithm;
+    bool  match;
 
-    if (!host || !username || !password) {
-        return 0;
-    }
-    known = stored != 0;
-    if (!known && (stored = host->decoyPassword) == 0) {
-        return 0;
-    }
-    realm = host->realm ? host->realm : host->name;
-    buf = sfmt("%s:%s:%s", username, realm, password);
-
-    if (sstarts(stored, "BF1:")) {
-        /*
-            Bcrypt carries its salt in the stored value, so cryptCheckPassword re-encrypts with
-            that salt rather than comparing a precomputed hash.
-         */
-        match = cryptCheckPassword(buf, stored);
-        freePreimage(buf);
-        return match && known;
-    }
     if (sstarts(stored, "MD5:")) {
         algorithm = "MD5";
         stored += 4;
@@ -943,15 +1125,74 @@ PUBLIC bool webCheckPassword(WebHost *host, cchar *username, cchar *password, cc
         stored += 7;
     } else if (sstarts(stored, "SHA512:")) {
         //  Recognised in stored data but not supported
-        freePreimage(buf);
         return 0;
     } else {
         algorithm = host->algorithm ? host->algorithm : "SHA-256";
     }
     encoded = webHash(buf, algorithm);
-    freePreimage(buf);
     match = cryptMatch(encoded, stored);
     rFree(encoded);
+    return match;
+}
+
+/*
+    Return the bcrypt cost of a stored BF1 hash, or zero for any other format.
+ */
+static int64 bcryptRounds(cchar *stored)
+{
+    return sstarts(stored, "BF1:") ? stoi(&stored[4]) : 0;
+}
+
+/*
+    Compare a plain-text password against a stored password hash. A stored hash may carry an algorithm prefix
+    ("BF1:", "MD5:" or "SHA256:"); without one the host's configured algorithm is used.
+
+    A null stored value is an unknown user and is checked against the decoy. SHA-256 and MD5 checks are padded
+    with a decoy check so they cost the same as an unknown user. Bcrypt is never padded: a second key schedule would
+    make a known account take twice as long as an unknown one. An over-long bcrypt preimage is refused before
+    hashing, so the decoy is checked instead to keep the cost equal.
+ */
+PUBLIC bool webCheckPassword(WebHost *host, cchar *username, cchar *password, cchar *stored)
+{
+    char *buf;
+    bool match, padded;
+#if ME_CRYPT_BCRYPT
+    bool fits;
+#endif
+
+    if (!host || !username || !password) {
+        return 0;
+    }
+    if (!stored && !host->decoyPassword) {
+        return 0;
+    }
+    buf = sfmt("%s:%s:%s", username, host->realm ? host->realm : host->name, password);
+#if ME_CRYPT_BCRYPT
+    fits = slen(buf) + CRYPT_BLOWFISH_SALT_LENGTH + 1 <= CRYPT_BLOWFISH_MAX_KEY;
+#endif
+
+    if (sstarts(stored, "BF1:")) {
+#if ME_CRYPT_BCRYPT
+        //  Bcrypt carries its salt in the stored value, so cryptCheckPassword re-encrypts with that salt
+        match = fits && cryptCheckPassword(buf, stored);
+        padded = fits;
+#else
+        match = 0;
+        padded = 0;
+#endif
+    } else {
+        match = stored && matchStoredHash(host, buf, stored);
+        padded = 0;
+    }
+#if ME_CRYPT_BCRYPT
+    if (!padded && host->decoyPassword) {
+        cryptCheckPassword(fits ? buf : DECOY_PREIMAGE, host->decoyPassword);
+    }
+#else
+    //  Without bcrypt there is no decoy and every stored hash costs the same
+    (void) padded;
+#endif
+    freePreimage(buf);
     return match;
 }
 
@@ -999,6 +1240,7 @@ PUBLIC char *webEncode64(cchar *str)
     return cryptEncode64Block((cuchar*) str, slen(str));
 }
 
+#if ME_WEB_HTTP_AUTH
 /****************************** Basic Authentication **************************/
 #if ME_WEB_AUTH_BASIC
 /*
@@ -1023,18 +1265,13 @@ static bool parseBasicAuth(Web *web)
     //  Split username:password
     if ((cp = strchr(decoded, ':')) != 0) {
         *cp++ = '\0';
-        /*
-            Bound both halves at the same limit webAddUser applies to a stored credential, so the
-            two ends agree. Without this the only bound is web.limits.header, and an over-long
-            credential is hashed in a degraded form rather than refused.
-         */
+        //  Bound both halves at the limit webAddUser applies: an over-long credential is refused, not hashed degraded
         if (slen(decoded) > ME_WEB_MAX_AUTH || slen(cp) > ME_WEB_MAX_AUTH) {
             rFree(decoded);
             return 0;
         }
         web->username = sclone(decoded);
         web->password = sclone(cp);
-        web->encoded = 0;
     }
     rFree(decoded);
     return web->username && *web->username;
@@ -1053,25 +1290,6 @@ static void sendBasicChallenge(Web *web)
     webFinalize(web);
 }
 
-/*
-    Verify password for Basic or Digest auth
-    Uses constant-time comparison from crypt module
-    Supports multiple hash algorithms (MD5, SHA-256)
- */
-static bool verifyPassword(Web *web, WebUser *user)
-{
-    if (!web->password || !user) {
-        return 0;
-    }
-    if (web->encoded) {
-        /*
-            The client supplied an already-hashed password, so there is nothing left to hash.
-            Compare it against the stored value directly, in constant time.
-         */
-        return cryptMatch(web->password, user->password);
-    }
-    return webCheckPassword(web->host, web->username, web->password, user->password);
-}
 #endif /* ME_WEB_AUTH_BASIC */
 
 /****************************** Digest Authentication *************************/
@@ -1116,7 +1334,8 @@ static char *createNonce(Web *web, cchar *algorithm)
 }
 
 /*
-    Validate nonce hasn't expired and verify HMAC
+    Validate nonce hasn't expired and verify HMAC.
+    A nonce with a valid MAC that has expired sets web->staleNonce.
  */
 static bool validateNonce(Web *web)
 {
@@ -1127,7 +1346,7 @@ static bool validateNonce(Web *web)
     cchar         *realm, *secret, *algorithm;
     char          *whenStr, *rnd, *tok, *macInput;
     uint64        currentNc;
-    int           age, rc;
+    int           rc;
     bool          match;
 
     if (!web->nonce) {
@@ -1158,8 +1377,7 @@ static bool validateNonce(Web *web)
         when = (Ticks) stoix(whenStr, NULL, 16);
         now = rGetTime();
         //  The timestamp is client supplied: only a past time has a meaningful age
-        age = (when > 0 && when <= now) ? (int) ((now - when) / TPS) : -1;
-        if (age >= 0 && age <= web->host->digestTimeout) {
+        if (when > 0 && when <= now) {
             // Compute expected HMAC using same inputs
             realm = web->host->realm ? web->host->realm : web->host->name;
             secret = web->host->secret;
@@ -1169,7 +1387,11 @@ static bool validateNonce(Web *web)
             cryptGetHmacSha256Block((cuchar*) secret, slen(secret), (cuchar*) macInput, slen(macInput), expectedMac);
             freePreimage(macInput);
             match = cryptMatchHmacSha256(expectedMac, receivedMac);
-            if (match) {
+            //  Compare in ticks, as pruneNonces does, so a nonce never outlives its replay-tracking entry
+            if (match && now - when > (Ticks) web->host->digestTimeout * TPS) {
+                web->staleNonce = 1;
+
+            } else if (match) {
                 /*
                     Replay protection: the nonce count must increase on every use of a nonce.
                     This only checks; nothing is recorded until commitNonce, after the digest
@@ -1181,12 +1403,7 @@ static bool validateNonce(Web *web)
                         if (entry) {
                             rc = currentNc > entry->lastNc;
                         } else {
-                            /*
-                                A nonce with no entry has never been used successfully, so this
-                                must be its first request. Requiring nc == 1 means that even if an
-                                entry were somehow lost, the replay of a later request could not be
-                                accepted as a fresh first use.
-                             */
+                            //  An untracked nonce has never been used successfully, so require nc == 1
                             if (rGetHashLength(web->host->nonces) > web->host->maxDigest) {
                                 pruneNonces(web->host);
                             }
@@ -1197,9 +1414,7 @@ static bool validateNonce(Web *web)
                                            web->host->maxDigest);
                                     warned = true;
                                 }
-                            } else if (nonceUserCount(web->host, web->username) >=
-                                       max(1, web->host->maxDigest / WEB_DIGEST_USERS)) {
-                                /* Limit each user's nonce share so one account cannot exhaust Digest capacity. */
+                            } else if (!haveNonceShare(web->host, web->username)) {
                                 rDebug("web", "Digest nonce share reached for user %s", web->username);
                             } else {
                                 rc = currentNc == 1;
@@ -1218,9 +1433,8 @@ static bool validateNonce(Web *web)
 }
 
 /*
-    Parse a nonce count. RFC 7616 defines nc as exactly eight hexadecimal digits, so anything
-    else is refused rather than passed to a lenient converter. The value is returned unsigned and
-    untruncated: counts of 0x80000000 and above are legitimate and must compare correctly.
+    Parse a nonce count: exactly eight hex digits (RFC 7616). Returned unsigned so counts of 0x80000000 and
+    above compare correctly.
  */
 static bool parseNc(cchar *nc, uint64 *value)
 {
@@ -1265,13 +1479,7 @@ static bool commitNonce(Web *web)
         entry->lastNc = nc;
         return 1;
     }
-    /*
-        validateNonce already refused the request if the table was full, and nothing yields
-        between the check and here, so the entry can be created. It is dated from now rather than
-        from the nonce's own timestamp: the nonce still expires on its issue time in validateNonce,
-        so an entry that outlives it by the difference is harmless and is reclaimed on the next
-        cleanup.
-     */
+    //  validateNonce refused a full table and nothing yields since, so the entry can be created
     //  The username is stored in the same allocation, so the table's R_DYNAMIC_VALUE free releases both
     entry = rAlloc(sizeof(WebNonceEntry) + slen(web->username) + 1);
     memset(entry, 0, sizeof(WebNonceEntry));
@@ -1323,6 +1531,22 @@ static void pruneNonces(WebHost *host)
     }
 }
 
+
+/*
+    Once the nonce table is half full, each user is limited to 1/WEB_DIGEST_USERS of it so one account
+    cannot exhaust Digest capacity. Below that, a lone client taking a fresh nonce per request is not
+    throttled. Expired entries are pruned before a user is refused.
+ */
+static bool haveNonceShare(WebHost *host, cchar *username)
+{
+    ssize share;
+
+    share = max(1, host->maxDigest / WEB_DIGEST_USERS);
+    if (rGetHashLength(host->nonces) >= host->maxDigest / 2 && nonceUserCount(host, username) >= share) {
+        pruneNonces(host);
+    }
+    return rGetHashLength(host->nonces) < host->maxDigest / 2 || nonceUserCount(host, username) < share;
+}
 
 static ssize nonceUserCount(WebHost *host, cchar *username)
 {
@@ -1387,8 +1611,8 @@ static void sendDigestChallenge(Web *web, WebRoute *route)
 
     webSetStatus(web, 401);
     webAddHeader(web, "WWW-Authenticate",
-                 "Digest realm=\"%s\", qop=\"auth\", nonce=\"%s\", opaque=\"%s\", algorithm=\"%s\"",
-                 realm, nonce, opaque, algorithm);
+                 "Digest realm=\"%s\", qop=\"auth\", nonce=\"%s\", opaque=\"%s\", algorithm=\"%s\"%s",
+                 realm, nonce, opaque, algorithm, web->staleNonce ? ", stale=true" : "");
     rFree(nonce);
     webFinalize(web);
 }
@@ -1410,15 +1634,16 @@ static void sendDigestChallenge(Web *web, WebRoute *route)
 /*
     Parse Digest authentication header
     Format: Digest username="...", realm="...", nonce="...", uri="...", response="...", ...
-
-    RFC 7616 section 3.4 defines the credentials as a set of auth-params, so a repeated parameter
-    is malformed and is rejected. Resolving a duplicate by taking the last occurrence would let one
-    header carry two readings of the same field, so a front-end that reads the first and a server
-    that reads the last disagree about who is asking.
+    A repeated parameter is rejected so intermediaries cannot read the header differently (RFC 7616 3.4).
  */
+static bool isDigestToken(int c)
+{
+    return c > ' ' && c < 0x7f && !strchr("\"(),/:;<=>?@[\\]{}", c);
+}
+
 static bool parseDigestAuth(Web *web)
 {
-    char  *key, *value, *tok, *details, *opaque, **field, *dst;
+    char  *key, *value, *tok, *details, *opaque, **field, *dst, *end;
     cchar *realm;
     int   bit, duplicate, malformed, seen;
 
@@ -1431,23 +1656,26 @@ static bool parseDigestAuth(Web *web)
     malformed = 0;
     seen = 0;
 
+    /*
+        auth-param = token BWS "=" BWS ( token / quoted-string ), separated by OWS "," OWS (RFC 7235 2.1).
+        Any other spelling is malformed, so it cannot evade the duplicate check.
+     */
     while (*key) {
-        //  Skip whitespace
-        while (*key && isspace((uchar) * key)) key++;
-        //  Find key
-        for (tok = key; *tok && *tok != '=' && *tok != ','; tok++) {
-        }
-        if (*tok != '=') {
-            if (tok == key && *tok == ',') {
-
-                key = tok + 1;
-                continue;
-            }
-            //  A token without a value fails the parse rather than silently ending it
-            malformed = tok != key;
+        while (*key == ' ' || *key == '\t' || *key == ',') key++;
+        if (!*key) {
             break;
         }
-        *tok++ = '\0';
+        for (tok = key; isDigestToken((uchar) * tok); tok++) {
+        }
+        end = tok;
+        while (*tok == ' ' || *tok == '\t') tok++;
+        if (end == key || *tok != '=') {
+            malformed = 1;
+            break;
+        }
+        *end = '\0';
+        tok++;
+        while (*tok == ' ' || *tok == '\t') tok++;
         /*
             Unescape quoted pairs in place; output cannot exceed input length.
          */
@@ -1459,15 +1687,30 @@ static bool parseDigestAuth(Web *web)
                 }
                 *dst++ = *tok++;
             }
-            if (*tok == '"') {
-                tok++;
+            if (*tok != '"') {
+                malformed = 1;
+                break;
             }
+            tok++;
             *dst = '\0';
         } else {
             value = tok;
-            while (*tok && *tok != ',') tok++;
+            while ((uchar) * tok > ' ' && (uchar) * tok < 0x7f && *tok != ',' && *tok != '"') tok++;
+            if (tok == value) {
+                malformed = 1;
+                break;
+            }
         }
-        if (*tok == ',') *tok++ = '\0';
+        end = tok;
+        while (*tok == ' ' || *tok == '\t') tok++;
+        if (*tok && *tok != ',') {
+            malformed = 1;
+            break;
+        }
+        if (*tok == ',') {
+            tok++;
+        }
+        *end = '\0';
 
         //  Map the parameter to the field that holds it and to its seen-bit
         field = 0;
@@ -1526,11 +1769,7 @@ static bool parseDigestAuth(Web *web)
     if (!web->qop || !scaselessmatch(web->qop, "auth") || !web->nc || !web->cnonce) {
         return 0;
     }
-    /*
-        Validate field lengths. nc is 8 hex digits per RFC 7616 and cnonce is a client-chosen
-        token; neither was bounded, so both reached the digest preimage at whatever length the
-        header allowed.
-     */
+    //  Validate field lengths. nc is 8 hex digits per RFC 7616 and cnonce is a client-chosen token.
     if (slen(web->username) > 64 || slen(web->nonce) > 256 || slen(web->uri) > 2048 || slen(web->realm) > 128) {
         return 0;
     }
@@ -1558,14 +1797,16 @@ static bool parseDigestAuth(Web *web)
 }
 
 /*
-    Compare the digest uri parameter against the request target.
-    RFC 7616 section 3.4 makes the digest uri the Request-URI, so it carries the query string
-    whenever the request has one. The uri may be sent relative, without the leading "/".
+    Compare the digest uri parameter (the Request-URI as sent, RFC 7616 3.4) against the request target.
+    The path is canonicalized as parseUrl does and compared with the original request path, not a trimmed
+    web->path. The query is compared raw. The uri may omit the leading "/".
  */
 static bool matchDigestUri(Web *web, cchar *uri)
 {
-    cchar  *path, *query;
+    cchar  *query;
+    char   *raw, *canonical, *target;
     size_t len;
+    bool   match;
 
     if ((query = schr(uri, '?')) != 0) {
         len = (size_t) (query - uri);
@@ -1573,14 +1814,15 @@ static bool matchDigestUri(Web *web, cchar *uri)
     } else {
         len = slen(uri);
     }
-    path = web->path;
-    if (*uri != '/' && *path == '/') {
-        path++;
-    }
-    if (slen(path) != len || sncmp(uri, path, len) != 0) {
-        return 0;
-    }
-    return smatch(query, web->query);
+    raw = *uri == '/' ? snclone(uri, len) : sfmt("/%.*s", (int) len, uri);
+    canonical = webNormalizePath(webDecodePath(raw));
+    //  parseUrl decoded web->url in place and normalized it to the routing path
+    target = webNormalizePath(web->url);
+    match = canonical && target && smatch(canonical, target) && smatch(query, web->query);
+    rFree(target);
+    rFree(canonical);
+    rFree(raw);
+    return match;
 }
 
 /*
@@ -1593,6 +1835,7 @@ static char *computeDigest(Web *web, cchar *password)
     char  *a2Buf, *digestBuf;
     char  *ha1, *ha2, *result;
     cchar *algorithm, *hashValue, *passwordAlg;
+    bool  usable;
 
     if (!password || !web->nonce || !web->uri) {
         return 0;
@@ -1619,19 +1862,23 @@ static char *computeDigest(Web *web, cchar *password)
     } else {
         hashValue = password;
     }
-    // Validate algorithm match
+    /*
+        Validate the password algorithm matches the digest algorithm. An unusable password still does the
+        digest work, against the dummy, so the time taken does not reveal how the user's password is stored.
+     */
+    usable = 1;
     if (passwordAlg) {
         if (scaselessmatch(passwordAlg, "BF1")) {
             rDebug("web", "User '%s' has bcrypt password - cannot use with Digest authentication for URI %s",
                    web->username, web->uri);
-            return 0;
+            usable = 0;
         } else if (!scaselessmatch(passwordAlg, algorithm)) {
             rDebug("web", "User '%s' password algorithm (%s) does not match digest algorithm (%s) for URI %s",
                    web->username, passwordAlg, algorithm, web->uri);
-            return 0;
+            usable = 0;
         }
     }
-    ha1 = sclone(hashValue);
+    ha1 = sclone(usable ? hashValue : web->host->dummyDigestPassword);
 
     //  HA2 = H(method:uri)
     a2Buf = sfmt("%s:%s", web->method, web->uri);
@@ -1645,63 +1892,71 @@ static char *computeDigest(Web *web, cchar *password)
 
     rFree(ha1);
     rFree(ha2);
+    if (!usable) {
+        rFree(result);
+        return 0;
+    }
     return result;
 }
 #endif /* ME_WEB_AUTH_DIGEST */
+#endif /* ME_WEB_HTTP_AUTH */
+
+#if ME_CRYPT_BCRYPT
+/*
+    Build the bcrypt decoy at the given cost.
+ */
+static void makeDecoy(WebHost *host, int64 rounds)
+{
+    //  Only the cost of checking the decoy matters, so its preimage is short and independent of the realm
+    rFree(host->decoyPassword);
+    host->decoyPassword = cryptMakePassword(DECOY_PREIMAGE, CRYPT_BLOWFISH_SALT_LENGTH, (size_t) rounds);
+    if (!host->decoyPassword) {
+        rError("web", "Cannot build the unknown-user decoy: unknown usernames are distinguishable by time");
+    }
+    host->decoyRounds = rounds;
+}
+
+/*
+    Keep the decoy at the highest bcrypt cost of any stored user as users are added or updated.
+    Before webInitAuthDummy has run there is no decoy to raise: it reads the users when it does.
+ */
+static void raiseDecoyCost(WebHost *host, cchar *password)
+{
+    int64 rounds;
+
+    rounds = bcryptRounds(password);
+    if (host->decoyPassword && rounds > host->decoyRounds) {
+        makeDecoy(host, rounds);
+    }
+}
+#endif /* ME_CRYPT_BCRYPT */
 
 /*
     Build dummy credentials to reduce timing differences for unknown users.
+    The decoy has the default bcrypt cost, which the password utility and application logins use,
+    or the highest cost of any configured bcrypt user if that is greater.
  */
 PUBLIC void webInitAuthDummy(WebHost *host)
 {
-    cchar *realm, *placeholder;
+#if ME_CRYPT_BCRYPT
+    RName   *np;
+    WebUser *user;
+    int64   rounds, cost;
 
-    realm = host->realm ? host->realm : host->name;
-    placeholder = "dummy-user-for-timing-equalization";
-
-    /*
-        Application logins check unknown users against this. It has the default bcrypt cost, which the
-        password utility uses.
-     */
-    {
-        char *buf;
-
-        buf = sfmt("%s:%s:%s", "decoy", realm, placeholder);
-        host->decoyPassword = cryptMakePassword(buf, CRYPT_BLOWFISH_SALT_LENGTH, CRYPT_BLOWFISH_ROUNDS);
-        freePreimage(buf);
+    rounds = CRYPT_BLOWFISH_ROUNDS;
+    for (ITERATE_NAMES(host->users, np)) {
+        user = (WebUser*) np->value;
+        rounds = max(rounds, bcryptRounds(user->password));
     }
-
-#if ME_WEB_AUTH_BASIC
-    /*
-        Match a configured bcrypt user's cost.
-     */
-    {
-        RName   *np;
-        WebUser *user;
-        cchar   *bcryptHash;
-        char    *buf, *rounds, *tok, *last;
-        int64   roundCount;
-
-        bcryptHash = 0;
-        for (ITERATE_NAMES(host->users, np)) {
-            user = (WebUser*) np->value;
-            if (user->password && sstarts(user->password, "BF1:")) {
-                bcryptHash = user->password;
-                break;
-            }
+    for (ITERATE_NAMES(host->users, np)) {
+        user = (WebUser*) np->value;
+        if ((cost = bcryptRounds(user->password)) > 0 && cost != rounds) {
+            rError("web", "Bcrypt passwords have mixed costs (%lld and %lld): login timing reveals which "
+                   "accounts exist. Store every password at the same cost.", (long long) cost, (long long) rounds);
+            break;
         }
-        buf = sfmt("%s:%s:%s", "dummy", realm, placeholder);
-        if (bcryptHash) {
-            rounds = sclone(&bcryptHash[4]);
-            tok = stok(rounds, ":", &last);
-            roundCount = tok ? stoi(tok) : 0;
-            rFree(rounds);
-            host->dummyUser.password = cryptMakePassword(buf, 0, (size_t) (roundCount > 0 ? roundCount : 0));
-        } else {
-            host->dummyUser.password = webHash(buf, host->algorithm ? host->algorithm : "SHA-256");
-        }
-        freePreimage(buf);
     }
+    makeDecoy(host, rounds);
 #endif
 
 #if ME_WEB_AUTH_DIGEST
@@ -1711,14 +1966,13 @@ PUBLIC void webInitAuthDummy(WebHost *host)
     {
         char *buf;
 
-        buf = sfmt("%s:%s:%s", "dummy-digest", realm, placeholder);
+        buf = sfmt("%s:%s:%s", "dummy-digest", host->realm ? host->realm : host->name,
+                   "dummy-user-for-timing-equalization");
         host->dummyDigestPassword = webHash(buf, host->algorithm ? host->algorithm : "SHA-256");
         freePreimage(buf);
     }
 #endif
 }
-
-#endif /* ME_WEB_HTTP_AUTH */
 
 /*
     Copyright (c) Embedthis Pty Ltd. All Rights Reserved.
@@ -1741,10 +1995,7 @@ PUBLIC void webInitAuthDummy(WebHost *host)
 
 
 #if ME_WIN_LIKE && !defined(O_NONBLOCK)
-/*
-    Windows open() has no non-blocking flag and a FIFO cannot appear in a document tree, so
-    the flag is a no-op there. The regular-file check after open() still applies.
- */
+//  Windows has no FIFOs in a document tree, so the flag is a no-op
     #define O_NONBLOCK 0
 #endif
 
@@ -1758,13 +2009,17 @@ static int deleteFile(Web *web, char *path);
 static void coalesceRanges(Web *web);
 static int fixRanges(Web *web, int64 fileSize);
 static int getFile(Web *web, char *path, size_t pathSize);
-static cchar *getEncoding(Web *web);
+static bool acceptsCoding(Web *web, cchar *coding);
 static int sendFile(Web *web, int fd, FileInfo *info, cchar *encoding);
 static int pickRanges(Web *web, FileInfo *info, cchar *etag);
 static int putFile(Web *web, char *path);
 static void redirectToDir(Web *web);
 static bool pickFile(Web *web, char *path, size_t pathSize, FileInfo *info, cchar **pEncoding);
 static bool deniedPath(Web *web, cchar *path);
+static bool authorizeBase(Web *web, cchar *path);
+static bool mayEnterDir(Web *web, cchar *path);
+static bool validateResolvedDir(Web *web, cchar *path);
+static bool validateResolvedPath(Web *web, int fd, cchar *path);
 #if ME_UNIX_LIKE
 static bool isStoredPath(WebHost *host, int fd, cchar *expected);
 #endif
@@ -1775,16 +2030,8 @@ static void fileEtag(Web *web, FileInfo *info, char *buf, size_t size);
 /************************************* Code ***********************************/
 
 /*
-    Test the request path against the host's deny patterns, one path segment at a time.
-
-    Every segment is tested, not just the last, so "/.git/objects/ab/cdef" is refused and not
-    merely "/.git". This runs in webFileHandler ahead of everything else, so it covers GET, HEAD,
-    POST, PUT and DELETE alike, and ahead of pickFile, which would otherwise reach a denied file
-    through its ".gz" and ".br" pre-compressed variants.
-
-    A denial is 404, never 403: a 403 confirms the file is there, which for "/.git/config" is most
-    of what the attacker wanted. It is traced, because an integrator whose legitimate file is being
-    refused needs to find that out quickly.
+    Test every segment of the request path against the host's deny patterns.
+    Callers answer a denial with 404, not 403, so the file's existence is not confirmed.
  */
 static bool deniedPath(Web *web, cchar *path)
 {
@@ -1815,6 +2062,8 @@ static bool deniedPath(Web *web, cchar *path)
         }
         scopy(segment, sizeof(segment), sp);
         segment[len] = '\0';
+        //  Patterns are stored lower-case: a name is denied whatever its case, as the route gate may fold it
+        slower(segment);
 
         for (ITERATE_ITEMS(web->host->deny, pattern, next)) {
             if (rMatchFile(segment, pattern)) {
@@ -1832,19 +2081,16 @@ PUBLIC int webFileHandler(Web *web)
     char path[ME_MAX_FNAME];
     int  rc;
 
-    /*
-        Normalization blocks lexical traversal. Descriptor checks below separately enforce
-        containment and exact spelling after filesystem resolution.
-     */
+    //  Normalization blocks lexical traversal. Descriptor checks later enforce containment and spelling.
     if (sjoinbuf(path, sizeof(path), webGetDocs(web->host), web->path) < 0) {
         return webError(web, 414, "Request URI too long");
     }
-    /*
-        After the length check, so an over-long path is still answered 414 rather than being
-        reported as a denied name, and before the method dispatch so it covers PUT and DELETE.
-     */
+    //  After the length check so an over-long path still gets 414, and before method dispatch to cover PUT and DELETE
     if (deniedPath(web, web->path)) {
         return webError(web, 404, "Cannot locate document");
+    }
+    if (!authorizeBase(web, web->path)) {
+        return web->error ? 0 : webError(web, 404, "Cannot locate document");
     }
 
     if (web->get || web->head || web->post) {
@@ -1860,39 +2106,41 @@ PUBLIC int webFileHandler(Web *web)
 }
 
 /*
-    Require document-root containment and stored filename spelling. Return 404 without exposing canonical names.
+    A ".gz" or ".br" variant is also governed by its base name's deny patterns and route
  */
-static bool validateResolvedPath(Web *web, int fd, cchar *path)
+static bool authorizeBase(Web *web, cchar *path)
 {
-    WebHost *host;
-    char    actual[ME_MAX_FNAME];
-    cchar   *expected;
-    size_t  docsLen;
+    char   base[ME_MAX_FNAME];
+    size_t len;
 
+    len = slen(path);
+    if (len <= 3 || !(sends(path, ".gz") || sends(path, ".br"))) {
+        return 1;
+    }
+    if (sncopy(base, sizeof(base), path, len - 3) < 0 || deniedPath(web, base)) {
+        return 0;
+    }
+    return webAuthorizePath(web, base);
+}
+
+#if !ME_UNIX_LIKE
+/*
+    Test a resolved native name is inside the document root and matches the requested spelling.
+    This rejects Win32 aliases (8.3 names, trailing dots or spaces, stream suffixes). Modifies actual.
+ */
+static bool isStoredSpelling(WebHost *host, char *actual, cchar *path)
+{
+    size_t docsLen;
 #if ME_WIN_LIKE
-    char *cp;
+    char   *cp;
 #endif
 
-    host = web->host;
-
-    if (!host->canonicalDocs) {
-        //  The document root could not be resolved at startup. Serve nothing.
-        return 0;
-    }
-    if (rGetFdPath(fd, actual, sizeof(actual)) < 0) {
-        //  Cannot determine what was opened, so cannot prove it is safe to serve
-        return 0;
-    }
     docsLen = slen(host->canonicalDocs);
     if (!sstarts(actual, host->canonicalDocs)) {
         return 0;
     }
 #if ME_WIN_LIKE
-    /*
-        Both names above are native, so the containment test compares like with like. The name
-        below is compared against the requested path, which came from a URL, so reduce the
-        resolved name to the URL form first.
-     */
+    //  Convert to URL form to compare with the requested path
     for (cp = &actual[docsLen]; *cp; cp++) {
         if (*cp == '\\') {
             *cp = '/';
@@ -1902,21 +2150,106 @@ static bool validateResolvedPath(Web *web, int fd, cchar *path)
     if (actual[docsLen] != '/' && actual[docsLen] != '\0') {
         return 0;
     }
-    /*
-        The requested name is the part of the joined path after the document root. It already
-        carries any directory index and pre-compressed extension that pickFile appended.
-     */
-    expected = &path[slen(webGetDocs(host))];
+    return smatch(&actual[docsLen], &path[slen(webGetDocs(host))]);
+}
+#endif
 
+/*
+    Require document-root containment and stored filename spelling. Callers return 404 without exposing names.
+ */
+static bool validateResolvedPath(Web *web, int fd, cchar *path)
+{
+    WebHost *host;
+    char    actual[ME_MAX_FNAME];
+    ssize   rc;
 #if ME_UNIX_LIKE
-    return isStoredPath(host, fd, expected);
+    size_t  docsLen;
+#endif
+#if ESP32 || FREERTOS
+    static bool warned = 0;
+#endif
+
+    host = web->host;
+
+    if (!host->canonicalDocs) {
+        //  The document root could not be resolved at startup. Serve nothing.
+        return 0;
+    }
+    if ((rc = rGetFdPath(fd, actual, sizeof(actual))) < 0) {
+#if ESP32 || FREERTOS
+        /*
+            No descriptor-to-name call and no symbolic links here, so the normalized path is what was opened.
+            A case-folding file system cannot prove the spelling, so it is refused.
+         */
+        if (rc == R_ERR_NOT_READY) {
+            if (!host->foldCase) {
+                return 1;
+            }
+            if (!warned) {
+                rError("web", "Cannot serve documents from a case-folding file system on this platform");
+                warned = 1;
+            }
+        }
+#endif
+        //  Cannot prove what was opened is safe to serve
+        return 0;
+    }
+#if ME_UNIX_LIKE
+    docsLen = slen(host->canonicalDocs);
+    if (!sstarts(actual, host->canonicalDocs) || (actual[docsLen] != '/' && actual[docsLen] != '\0')) {
+        return 0;
+    }
+    //  The requested name already carries any directory index and pre-compressed extension
+    return isStoredPath(host, fd, &path[slen(webGetDocs(host))]);
 #else
-    return smatch(&actual[docsLen], expected);
+    return isStoredSpelling(host, actual, path);
 #endif
 }
 
+/*
+    Redirect a directory only if it would be served, so the 301 does not disclose aliased directories
+ */
+static bool validateResolvedDir(Web *web, cchar *path)
+{
 #if ME_UNIX_LIKE
-/* Use readdir to verify stored spelling when case folding or Unicode normalization can affect lookup. */
+    int  fd;
+    bool valid;
+
+    if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)) < 0) {
+        return 0;
+    }
+    valid = validateResolvedPath(web, fd, path);
+    close(fd);
+    return valid;
+#else
+    char *actual;
+    bool valid;
+
+    if (!web->host->canonicalDocs || (actual = rGetRealPath(path)) == 0) {
+        return 0;
+    }
+    valid = isStoredSpelling(web->host, actual, path);
+    rFree(actual);
+    return valid;
+#endif
+}
+
+/*
+    Test the request may access the directory's slash form, so a redirect does not reveal it exists
+ */
+static bool mayEnterDir(Web *web, cchar *path)
+{
+    char *dir;
+    bool rc;
+
+    dir = sjoin(&path[slen(webGetDocs(web->host))], "/", NULL);
+    rc = webMayAccessPath(web, dir);
+    rFree(dir);
+    return rc;
+}
+
+#if ME_UNIX_LIKE
+//  Use readdir to verify stored spelling when case folding or Unicode normalization can affect lookup
 static bool isStoredName(int dir, cchar *name, struct stat *info)
 {
     struct dirent *dp;
@@ -1943,7 +2276,7 @@ static bool isStoredName(int dir, cchar *name, struct stat *info)
         }
     }
     found = 0;
-    if ((fd = openat(dir, ".", O_RDONLY | O_DIRECTORY)) < 0) {
+    if ((fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
         return 0;
     }
     if ((dirp = fdopendir(fd)) == 0) {
@@ -1961,8 +2294,8 @@ static bool isStoredName(int dir, cchar *name, struct stat *info)
 }
 
 /*
-    Walk from the document root without following links, verify stored component names, then bind the open
-    descriptor by device/inode. Descriptor paths may contain cached lookup spellings.
+    Walk from the document root without following links, verify each stored name, then match the open
+    descriptor by device and inode
  */
 static bool isStoredPath(WebHost *host, int fd, cchar *expected)
 {
@@ -1971,7 +2304,7 @@ static bool isStoredPath(WebHost *host, int fd, cchar *expected)
     int         dir, next;
     bool        valid;
 
-    if (fstat(fd, &target) < 0 || (dir = open(host->canonicalDocs, O_RDONLY | O_DIRECTORY)) < 0) {
+    if (fstat(fd, &target) < 0 || (dir = open(host->canonicalDocs, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
         return 0;
     }
     if (fstat(dir, &info) < 0) {
@@ -1983,7 +2316,8 @@ static bool isStoredPath(WebHost *host, int fd, cchar *expected)
     prior = 0;
     for (name = stok(copy, "/", &tok); name; name = stok(NULL, "/", &tok)) {
         if (prior) {
-            if (!S_ISDIR(info.st_mode) || (next = openat(dir, prior, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) < 0) {
+            if (!S_ISDIR(info.st_mode) ||
+                (next = openat(dir, prior, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
                 valid = 0;
                 break;
             }
@@ -2005,7 +2339,7 @@ static bool isStoredPath(WebHost *host, int fd, cchar *expected)
 static int getFile(Web *web, char *path, size_t pathSize)
 {
     FileInfo info;
-    cchar    *encoding;
+    cchar    *encoding, *name;
     int      fd, rc;
 
     if (!pickFile(web, path, pathSize, &info, &encoding)) {
@@ -2018,28 +2352,20 @@ static int getFile(Web *web, char *path, size_t pathSize)
     if (web->finalized) {
         return 0;
     }
-    /*
-        Authorize substituted index and compressed filenames through their destination routes.
-     */
-    if (!webAuthorizePath(web, &path[slen(webGetDocs(web->host))])) {
+    //  Authorize substituted index and compressed filenames, and a compressed file's base name
+    name = &path[slen(webGetDocs(web->host))];
+    if (!webAuthorizePath(web, name)) {
         return 0;
     }
-    /*
-        O_NONBLOCK matters here. open() on a FIFO with no writer blocks until one appears, and this
-        is a plain blocking syscall, not a fiber-aware one - so it stalls the thread, and with it
-        every fiber and every connection. A single request for a FIFO in the document root wedged
-        the whole server. Opening non-blocking lets the type check below run at all.
-     */
-    if ((fd = open(path, O_RDONLY | O_BINARY | O_NONBLOCK, 0)) < 0) {
+    if (encoding && !authorizeBase(web, name)) {
+        return web->error ? 0 : webError(web, 404, "Cannot locate document");
+    }
+    //  O_NONBLOCK: opening a FIFO without a writer would otherwise block the whole server
+    if ((fd = open(path, O_RDONLY | O_BINARY | O_NONBLOCK | O_CLOEXEC, 0)) < 0) {
         webError(web, 404, "Cannot open document");
         return R_ERR_CANT_OPEN;
     }
-    /*
-        Serve only regular files, and take the size from the descriptor rather than the earlier
-        path-based stat. fstat closes the window in which the file could be replaced or truncated
-        between the stat and the send, which would otherwise emit a Content-Length that does not
-        match the body and desynchronise a kept-alive connection.
-     */
+    //  Serve only regular files, sized from the descriptor so a replaced file cannot mismatch Content-Length
     if (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode)) {
         close(fd);
         webHook(web, WEB_HOOK_NOT_FOUND);
@@ -2059,18 +2385,28 @@ static int getFile(Web *web, char *path, size_t pathSize)
     return rc;
 }
 
-/* Salt SHA-256 file identity and emit 16 hex digits as ETag, hiding inode metadata. Validators change on restart. */
+#if MACOSX
+    #define FILE_MTIME_NSEC(info) ((info)->st_mtimespec.tv_nsec)
+#elif LINUX
+    #define FILE_MTIME_NSEC(info) ((info)->st_mtim.tv_nsec)
+#else
+    #define FILE_MTIME_NSEC(info) 0
+#endif
+
+//  Salted SHA-256 of the file identity as a 16 hex digit ETag, hiding inode metadata. Changes on restart.
 static void fileEtag(Web *web, FileInfo *info, char *buf, size_t size)
 {
-    uchar  block[4 * sizeof(uint64) + sizeof(web->host->etagSalt)];
+    uchar  block[5 * sizeof(uint64) + sizeof(web->host->etagSalt)];
     uchar  digest[CRYPT_SHA256_SIZE];
-    uint64 fields[4];
+    uint64 fields[5];
     size_t i;
 
     fields[0] = (uint64) info->st_dev;
     fields[1] = (uint64) info->st_ino;
     fields[2] = (uint64) info->st_size;
     fields[3] = (uint64) info->st_mtime;
+    //  Sub-second time, so a same-size rewrite within one second still changes the strong validator
+    fields[4] = (uint64) FILE_MTIME_NSEC(info);
     memcpy(block, fields, sizeof(fields));
     memcpy(&block[sizeof(fields)], web->host->etagSalt, sizeof(web->host->etagSalt));
     cryptGetSha256Block(block, sizeof(block), digest);
@@ -2083,7 +2419,7 @@ static void fileEtag(Web *web, FileInfo *info, char *buf, size_t size)
 static int sendFile(Web *web, int fd, FileInfo *info, cchar *encoding)
 {
     char etag[24];
-    int  rc;
+    int  rc, status;
 
     fileEtag(web, info, etag, sizeof(etag));
 
@@ -2101,7 +2437,12 @@ static int sendFile(Web *web, int fd, FileInfo *info, cchar *encoding)
         //  The encoding headers would describe the multipart envelope, so serve the encoded variant whole
         webFreeRanges(web);
     }
-    if (webContentNotModified(web, etag, info->st_mtime)) {
+    //  Preconditions are evaluated before ranges, in the order of RFC 9110 13.2.2
+    status = webCheckPreconditions(web, etag, info->st_mtime, 1);
+    if (status == 412) {
+        rc = webError(web, 412, "Precondition failed");
+
+    } else if (status == 304) {
         web->txLen = 0;
         web->status = 304;
         webAddHeaderStaticString(web, "Accept-Ranges", "bytes");
@@ -2146,20 +2487,26 @@ static int sendFile(Web *web, int fd, FileInfo *info, cchar *encoding)
 static void redirectToDir(Web *web)
 {
     RBuf *buf;
-    char *url;
+    char *encoded, *url;
 
     buf = rAllocBuf(0);
     //  A trimmed path is relative to the route prefix the client requested, so put it back
     if (web->trimmed) {
-        rPutStringToBuf(buf, web->route->trim);
+        //  The trimmed path keeps its leading "/", so do not double a trim that ends in one
+        rPutBlockToBuf(buf, web->route->trim, slen(web->route->trim) - (sends(web->route->trim, "/") ? 1 : 0));
     }
-    rPutStringToBuf(buf, web->path);
+    //  The path and hash are decoded and the query is not: encode each from its own form
+    encoded = webEncodeUri(web->path, 1);
+    rPutStringToBuf(buf, encoded);
+    rFree(encoded);
     rPutCharToBuf(buf, '/');
     if (web->query) {
         rPutToBuf(buf, "?%s", web->query);
     }
     if (web->hash) {
-        rPutToBuf(buf, "#%s", web->hash);
+        encoded = webEncodeUri(web->hash, 1);
+        rPutToBuf(buf, "#%s", encoded);
+        rFree(encoded);
     }
     url = rBufToStringAndFree(buf);
     //  Same-origin by construction: a relative Location cannot name the backend's scheme or port
@@ -2168,10 +2515,8 @@ static void redirectToDir(Web *web)
 }
 
 /*
-    Mutations require descriptor-relative operations. Holding the validated parent prevents a
-    replaced symlink from redirecting a later create, rename or unlink. Platforms without these
-    primitives fail closed rather than falling back to path-based writes. ME_WEB_MUTATIONS in web.h
-    is the single definition of that condition, so callers can ask before they depend on it.
+    Mutations use descriptor-relative operations on the validated parent so a replaced symlink cannot
+    redirect them. Platforms without these primitives (ME_WEB_MUTATIONS) refuse mutations.
  */
 #if ME_WEB_MUTATIONS
 
@@ -2181,7 +2526,7 @@ static int openFileParent(Web *web, cchar *path)
     int  fd;
 
     parent = rDirname(sclone(path));
-    fd = open(parent, O_RDONLY | O_DIRECTORY | O_NONBLOCK);
+    fd = open(parent, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
     if (fd >= 0 && !validateResolvedPath(web, fd, parent)) {
         close(fd);
         fd = -1;
@@ -2190,12 +2535,12 @@ static int openFileParent(Web *web, cchar *path)
     return fd;
 }
 
-/* Return 1 for a validated regular file, 0 for an absent leaf, and -1 for an unsafe target. */
+//  Return 1 for a validated regular file, 0 for an absent leaf, and -1 for an unsafe target
 static int checkFileTarget(Web *web, int dir, cchar *path, FileInfo *info)
 {
     int fd, valid;
 
-    fd = openat(dir, rBasename(path), O_RDONLY | O_BINARY | O_NONBLOCK | O_NOFOLLOW);
+    fd = openat(dir, rBasename(path), O_RDONLY | O_BINARY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT && fstatat(dir, rBasename(path), info, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT) {
             return 0;
@@ -2207,13 +2552,15 @@ static int checkFileTarget(Web *web, int dir, cchar *path, FileInfo *info)
     return valid ? 1 : -1;
 }
 
-static bool filePreconditions(Web *web, FileInfo *info)
+static bool filePreconditions(Web *web, FileInfo *info, bool exists)
 {
     char etag[24];
 
+    if (!exists) {
+        return webCheckPreconditions(web, NULL, 0, 0) == 0;
+    }
     fileEtag(web, info, etag, sizeof(etag));
-    return (!web->ifMatchPresent || webMatchEtag(web, etag)) &&
-           (!web->ifUnmodified || webMatchModified(web, info->st_mtime));
+    return webCheckPreconditions(web, etag, info->st_mtime, 1) == 0;
 }
 #endif
 
@@ -2227,6 +2574,10 @@ static int putFile(Web *web, char *path)
     ssize    nbytes, total;
     int      dir, fd, exists, rc, i;
 
+    //  Partial PUT (RFC 9110 14.5) would replace the document with the fragment
+    if (webGetHeader(web, "Content-Range")) {
+        return webError(web, 400, "Partial PUT is not supported");
+    }
     if ((dir = openFileParent(web, path)) < 0) {
         return webError(web, 404, "Cannot open document directory");
     }
@@ -2236,11 +2587,11 @@ static int putFile(Web *web, char *path)
         return webError(web, 404, "Cannot open document");
     }
     web->exists = exists ? 1 : 0;
-    if (exists && !filePreconditions(web, &info)) {
+    if (!filePreconditions(web, &info, exists)) {
         close(dir);
         return webError(web, 412, "Precondition not satisfied");
     }
-    /* Never truncate the old file: publish the complete body with an atomic rename. */
+    //  Never truncate the old file: publish the complete body with an atomic rename
     if (cryptGetRandomBytes(random, sizeof(random), 0) < 0) {
         close(dir);
         return webError(web, 500, "Cannot create temporary document");
@@ -2249,7 +2600,7 @@ static int putFile(Web *web, char *path)
     for (i = 0; i < (int) sizeof(random); i++) {
         sfmtbuf(&temp[9 + i * 2], sizeof(temp) - (size_t) (9 + i * 2), "%02x", random[i]);
     }
-    fd = openat(dir, temp, O_WRONLY | O_BINARY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    fd = openat(dir, temp, O_WRONLY | O_BINARY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         close(dir);
         return webError(web, 404, "Cannot open document");
@@ -2260,7 +2611,7 @@ static int putFile(Web *web, char *path)
     while ((nbytes = webReadDirect(web, &ptr, bufsize)) > 0) {
         total += nbytes;
         if (total > web->host->maxUpload) {
-            rc = 413;
+            rc = -413;
             break;
         }
         if (write(fd, ptr, (uint) nbytes) != nbytes) {
@@ -2274,14 +2625,21 @@ static int putFile(Web *web, char *path)
     if (!rc && (nbytes < 0 || web->rxRemaining > 0)) {
         rc = 500;
     }
-    /* The body read yields: check the held directory and destination again before publishing. */
+    //  The body read yields: check the held directory and destination again before publishing
     parent = rDirname(sclone(path));
     if (!rc && !validateResolvedPath(web, dir, parent)) {
         rc = 404;
     }
     rFree(parent);
-    if (!rc && checkFileTarget(web, dir, path, &info) < 0) {
+    if (!rc && (exists = checkFileTarget(web, dir, path, &info)) < 0) {
         rc = 404;
+    }
+    //  The target may have changed while the body was read: the preconditions must hold for what is replaced
+    if (!rc && !filePreconditions(web, &info, exists)) {
+        rc = 412;
+    }
+    if (!rc) {
+        web->exists = exists ? 1 : 0;
     }
     if (!rc && renameat(dir, temp, dir, rBasename(path)) < 0) {
         rc = 500;
@@ -2311,7 +2669,7 @@ static int deleteFile(Web *web, char *path)
         close(dir);
         return webError(web, 404, "Cannot locate document");
     }
-    if (!filePreconditions(web, &info)) {
+    if (!filePreconditions(web, &info, 1)) {
         close(dir);
         return webError(web, 412, "Precondition not satisfied");
     }
@@ -2344,7 +2702,7 @@ PUBLIC ssize webSendFile(Web *web, int fd, Offset offset, ssize len)
         return R_ERR_CANT_WRITE;
     }
 #if ME_HTTP_SENDFILE
-    // Chunked responses must pass through webWrite so each file block gets its framing.
+    //  Chunked responses must pass through webWrite so each file block gets its framing
     if (web->txLen >= 0 && !rIsSocketSecure(web->sock)) {
         written = rSendFile(web->sock, fd, offset, (size_t) len, web->deadline);
         if (written < 0 || written < len) {
@@ -2353,7 +2711,7 @@ PUBLIC ssize webSendFile(Web *web, int fd, Offset offset, ssize len)
         return written;
     }
 #endif
-    /* Headers are committed; close on failure to avoid completing a response shorter than its declared length. */
+    //  Headers are committed: close on failure rather than complete a short response
     if (offset > 0 && lseek(fd, (off_t) offset, SEEK_SET) != offset) {
         return webNetError(web, "Cannot seek in file");
     }
@@ -2422,10 +2780,8 @@ static int fixRanges(Web *web, int64 fileSize)
 }
 
 /*
-    Merge overlapping and adjacent ranges so the bytes served never exceed the file. RFC 9110
-    14.1.2 permits coalescing; without it "0-99,0-99,..." serves the same bytes once per range.
-    The ranges are sorted by start first, which also normalises the order clients see. Ranges are
-    absolute by the time this runs.
+    Sort and merge overlapping and adjacent absolute ranges (RFC 9110 14.1.2) so repeated ranges
+    cannot amplify the response
  */
 static void coalesceRanges(Web *web)
 {
@@ -2472,9 +2828,7 @@ static int pickRanges(Web *web, FileInfo *info, cchar *etag)
     WebRange *range;
     bool     rangeValid;
 
-    /*
-        Reject files beyond MAXSSIZE to prevent response and range length truncation on ILP32.
-     */
+    //  Reject files beyond MAXSSIZE to prevent length truncation on 32-bit systems
     if ((int64) info->st_size > (int64) MAXSSIZE) {
         return R_ERR_WONT_FIT;
     }
@@ -2494,9 +2848,9 @@ static int pickRanges(Web *web, FileInfo *info, cchar *etag)
         if (web->ifMatch) {
             //  If-Range with ETag - check if it matches current ETag
             rangeValid = smatch(web->ifMatch, etag);
-        } else if (web->since > 0) {
-            //  If-Range with date - check if resource hasn't been modified since
-            rangeValid = (info->st_mtime <= web->since);
+        } else if (web->ifRangeSince > 0) {
+            //  A date matches only the exact Last-Modified (RFC 9110 13.1.5): an older replacement is a change
+            rangeValid = (info->st_mtime == web->ifRangeSince);
         }
         //  If condition doesn't match, ignore ranges and serve full content
         if (!rangeValid) {
@@ -2582,31 +2936,44 @@ static int sendFileContent(Web *web, int fd, FileInfo *info)
 }
 
 /********************************** Compression *********************************/
-/*
-    Parse Accept-Encoding header and determine preferred compression
-    Returns: "br", "gzip", or NULL (no compression supported/preferred)
-    Preference order: br > gzip (Brotli offers better compression)
- */
-static cchar *getEncoding(Web *web)
+//  Test if a coding's parameters carry q=0, an explicit refusal (RFC 9110 12.5.3)
+static bool refusedCoding(cchar *params)
+{
+    cchar *q;
+
+    if (!params || (q = scontains(params, "q=")) == 0) {
+        return 0;
+    }
+    for (q += 2; *q == '0' || *q == '.'; q++) {
+    }
+    return *q == '\0' || *q == ' ' || *q == '\t' || *q == ';';
+}
+
+//  Test if the Accept-Encoding header names a coding as a whole token and does not refuse it
+static bool acceptsCoding(Web *web, cchar *coding)
 {
     cchar *acceptEncoding;
-    bool  supportsBr, supportsGzip;
+    char  *copy, *tok, *next, *name, *params;
+    bool  accepted;
 
     if ((acceptEncoding = webGetHeader(web, "Accept-Encoding")) == 0) {
-        return NULL;
+        return 0;
     }
-    /*
-        Prefer brotli (better compression) if client supports it
-     */
-    supportsBr = scontains(acceptEncoding, "br") != NULL;
-    if (supportsBr) {
-        return "br";
+    accepted = 0;
+    next = NULL;
+    copy = sclone(acceptEncoding);
+    for (tok = stok(copy, ",", &next); tok; tok = stok(NULL, ",", &next)) {
+        params = NULL;
+        if ((name = stok(tok, ";", &params)) == 0) {
+            continue;
+        }
+        if (scaselessmatch(strim(name, " \t", R_TRIM_BOTH), coding)) {
+            accepted = !refusedCoding(params);
+            break;
+        }
     }
-    supportsGzip = scontains(acceptEncoding, "gzip") != NULL;
-    if (supportsGzip) {
-        return "gzip";
-    }
-    return NULL;
+    rFree(copy);
+    return accepted;
 }
 
 /*
@@ -2625,6 +2992,13 @@ static bool pickFile(Web *web, char *path, size_t pathSize, FileInfo *info, ccha
     found = 0;
     *encoding = NULL;
 
+#if ME_WIN_LIKE
+    //  Before any stat or open of the name
+    if (webIsDeviceName(&path[slen(webGetDocs(web->host))])) {
+        return 0;
+    }
+#endif
+
     /*
         Internal redirect to the directory index
         For directory index, disable compression (avoid double-checking)
@@ -2642,17 +3016,17 @@ static bool pickFile(Web *web, char *path, size_t pathSize, FileInfo *info, ccha
     }
     len = slen(path);
 
-    if (web->route->compressed && (*encoding = getEncoding(web)) != 0) {
-        if (smatch(*encoding, "br")) {
-            if (sncat(path, pathSize, ".br") >= 0) {
-                found = stat(path, info) == 0;
+    //  Prefer brotli (better compression), then gzip, each only if the client accepts it
+    if (web->route->compressed) {
+        if (acceptsCoding(web, "br") && sncat(path, pathSize, ".br") >= 0 && stat(path, info) == 0) {
+            *encoding = "br";
+        } else {
+            path[len] = '\0';
+            if (acceptsCoding(web, "gzip") && sncat(path, pathSize, ".gz") >= 0 && stat(path, info) == 0) {
+                *encoding = "gzip";
             }
         }
-        if (!found && smatch(*encoding, "gzip")) {
-            if (sncat(path, pathSize, ".gz") >= 0) {
-                found = stat(path, info) == 0;
-            }
-        }
+        found = *encoding != NULL;
     }
     if (found) {
         web->exists = 1;
@@ -2662,8 +3036,12 @@ static bool pickFile(Web *web, char *path, size_t pathSize, FileInfo *info, ccha
         *encoding = NULL;
         web->exists = stat(path, info) == 0;
         if (web->exists && S_ISDIR(info->st_mode)) {
-            // External redirect to the directory
-            redirectToDir(web);
+            if (mayEnterDir(web, path) && validateResolvedDir(web, path)) {
+                // External redirect to the directory
+                redirectToDir(web);
+            } else {
+                web->exists = 0;
+            }
             return 0;
         }
     }
@@ -2696,6 +3074,8 @@ static bool pickFile(Web *web, char *path, size_t pathSize, FileInfo *info, ccha
 
 /************************************ Forwards *********************************/
 
+static bool admitConnection(WebListen *listen, RSocket *sock, RSocket *client);
+static void releaseConnection(WebListen *listen, RSocket *sock, RSocket *client);
 static WebListen *allocListen(WebHost *host, cchar *endpoint);
 static RHash *createMethodsHash(cchar *list);
 static void freeListen(WebListen *listen);
@@ -2718,11 +3098,14 @@ static int checkRouteFeatures(WebHost *host);
 static bool supportedAuthType(cchar *authType);
 static void parseCacheControl(WebRoute *route, Json *json, int id);
 static void checkRouteKeys(cchar *match, Json *json, int id);
+static void canonicalMatch(WebRoute *rp);
+static void checkRouteShadows(WebHost *host);
 #if ME_WEB_UPLOAD
 static int checkUploadDir(WebHost *host);
 #endif
 static bool detectCaseFolding(cchar *documents);
 static char *flipCase(cchar *name);
+static int checkRouteSpelling(WebHost *host);
 
 /************************************* Code ***********************************/
 
@@ -2738,8 +3121,8 @@ PUBLIC void webTerm(void)
 PUBLIC WebHost *webAllocHost(Json *config, int flags)
 {
     WebHost     *host;
-    cchar       *path, *show;
-    char        *errorMsg;
+    cchar       *path, *show, *value;
+    char        *errorMsg, climit[16];
     struct stat docsInfo;
 
     if ((host = rAllocType(WebHost)) == 0) {
@@ -2763,6 +3146,7 @@ PUBLIC WebHost *webAllocHost(Json *config, int flags)
     host->actions = rAllocList(0, 0);
     host->listeners = rAllocList(0, 0);
     host->sessions = rAllocHash(0, 0);
+    host->clientConnections = rAllocHash(0, R_TEMPORAL_NAME | R_STATIC_VALUE);
     host->webs = rAllocList(0, 0);
     host->connSequence = 0;
 
@@ -2778,13 +3162,7 @@ PUBLIC WebHost *webAllocHost(Json *config, int flags)
     }
     host->config = config;
 
-    /*
-        A "web.web" node is unambiguously the double-nesting mistake: a whole web.json5, which is
-        already rooted at "web", pasted under another "web" key. Every setting below it is then
-        invisible - including the route table, which leaves the host with the fail-closed catch-all
-        installed by initRoutes rather than the configured routes. Say so rather than reading none
-        of it.
-     */
+    //  A "web.web" node is a whole web.json5 nested under another "web" key, so none of it is read
     if (jsonGetNode(host->config, 0, "web.web") != 0) {
         rError("web", "Configuration has a nested 'web.web' node and everything under it is ignored. "
                "The web configuration is the contents of the 'web' object, not another 'web' object.");
@@ -2807,25 +3185,25 @@ PUBLIC WebHost *webAllocHost(Json *config, int flags)
     host->index = jsonGet(host->config, 0, "web.index", "index.html");
     host->parseTimeout = getTimeout(host, "web.timeouts.parse", "5secs");
     /*
-        The whole of a buffered request body must arrive within this, measured from the start of the
-        request and not refreshed by activity. inactivity and request are both refreshed - the first
-        by every byte, the second is simply long - so a peer that drips one byte at a time held its
-        fiber, and therefore one of the pool's connection slots, for the full request timeout while
-        sending almost nothing. It bounds only webReadBody, which is the body the server buffers for
-        a handler and is already capped at web.limits.body; streamed routes, PUT and uploads read at
-        their own pace and are deliberately not covered.
+        Deadline for a buffered body (webReadBody), not refreshed by activity, so a slow-drip peer cannot hold a
+        connection slot. Streamed routes, PUT and uploads are not covered.
      */
     host->receiveTimeout = getTimeout(host, "web.timeouts.receive", "30secs");
     host->inactivityTimeout = getTimeout(host, "web.timeouts.inactivity", "5mins");
     host->requestTimeout = getTimeout(host, "web.timeouts.request", "5mins");
     host->sessionTimeout = getTimeout(host, "web.timeouts.session", "30mins");
+    host->sessionLifetime = getTimeout(host, "web.timeouts.sessionLifetime", "1day");
 
     host->maxDigest = getLimit(host, "web.limits.digest", "1000");
     host->maxBuffer = getLimit(host, "web.limits.buffer", "64K");
     host->maxBody = getLimit(host, "web.limits.body", "100K");
     host->maxConnections = getLimit(host, "web.limits.connections", "100");
+    //  Default a tenth of the connections, but at least 10: a browser opens up to six per origin
+    host->maxClientConnections = getLimit(host, "web.limits.connectionsPerClient",
+                                          sfmtbuf(climit, sizeof(climit), "%d", max(host->maxConnections / 10, 10)));
     host->maxHeader = getLimit(host, "web.limits.header", "10K");
     host->maxSessions = getLimit(host, "web.limits.sessions", "100");
+    host->maxUserSessions = getLimit(host, "web.limits.userSessions", "10");
     host->maxUpload = getLimit(host, "web.limits.upload", "20MB");
     host->maxUploads = getLimit(host, "web.limits.uploads", "50");
     host->maxRequests = getLimit(host, "web.limits.requests", "1000");
@@ -2864,6 +3242,12 @@ PUBLIC WebHost *webAllocHost(Json *config, int flags)
 #endif
     host->sessionCookie = jsonGet(host->config, 0, "web.sessions.cookie", WEB_SESSION_COOKIE);
     host->sameSite = jsonGet(host->config, 0, "web.sessions.sameSite", "Lax");
+    //  Behind a TLS-terminating proxy the socket is cleartext, so "auto" cannot see the TLS
+    value = jsonGet(host->config, 0, "web.sessions.secure", "auto");
+    host->secureCookie = smatch(value, "always") ? 1 : smatch(value, "never") ? -1 : 0;
+    if (!smatch(value, "auto") && !host->secureCookie) {
+        rError("web", "web.sessions.secure must be auto, always or never; using auto");
+    }
     host->httpOnly = jsonGetBool(host->config, 0, "web.sessions.httpOnly", 1);
     host->roles = jsonGetId(host->config, 0, "web.auth.roles");
     host->headers = jsonGetId(host->config, 0, "web.headers");
@@ -2874,10 +3258,11 @@ PUBLIC WebHost *webAllocHost(Json *config, int flags)
 #endif
 
     host->hosts = jsonGetId(host->config, 0, "web.hosts");
+    host->proxies = jsonGetId(host->config, 0, "web.proxies");
 #if ME_COM_WEBSOCK
     host->webSocketsMaxMessage = getLimit(host, "web.limits.maxMessage", "100K");
     host->webSocketsMaxFrame = getLimit(host, "web.limits.maxFrame", "100K");
-    host->webSocketsPingPeriod = svaluei(jsonGet(host->config, 0, "web.webSockets.ping", "never"));
+    host->webSocketsPingPeriod = getTimeout(host, "web.webSockets.ping", "never");
     host->webSocketsProtocol = jsonGet(host->config, 0, "web.webSockets.protocol", "chat");
     host->webSocketsOrigins = jsonGetId(host->config, 0, "web.webSockets.origins");
     host->webSocketsEnable = jsonGetBool(host->config, 0, "web.webSockets.enable", 1);
@@ -2886,6 +3271,10 @@ PUBLIC WebHost *webAllocHost(Json *config, int flags)
 
     initMethods(host);
     initRoutes(host);
+    if (checkRouteSpelling(host) < 0) {
+        webFreeHost(host);
+        return 0;
+    }
     initRedirects(host);
     loadMimeTypes(host);
     if (loadAuth(host) < 0) {
@@ -2908,19 +3297,14 @@ PUBLIC void webFreeHost(WebHost *host)
 
     rStopEvent(host->sessionEvent);
 
-    /*
-        Close sockets to resume connection fibers, then wait boundedly for queued resumes to unwind before freeing
-        connections.
-     */
+    //  Closing resumes connection fibers: wait boundedly for them to unwind before freeing connections
     closeConnections(host);
     if (!rIsMain()) {
         for (deadline = rGetTicks() + WEB_DRAIN_TIMEOUT; rGetListLength(host->webs) > 0 && rGetTicks() < deadline; ) {
             rSleep(10);
         }
     }
-    /*
-        Drain the list because webFree shifts its remaining elements.
-     */
+    //  Drain from the head because webFree shifts the remaining elements
     while ((web = rGetItem(host->webs, 0)) != 0) {
         webFree(web);
     }
@@ -2941,6 +3325,9 @@ PUBLIC void webFreeHost(WebHost *host)
             rFreeHash(route->methods);
         }
         rFreeHash(route->extensions);
+        if (route->freeMatch) {
+            rFree((char*) route->match);
+        }
         rFree(route);
     }
     rFreeList(host->routes);
@@ -2959,15 +3346,13 @@ PUBLIC void webFreeHost(WebHost *host)
     rFreeHash(host->sessions);
     rFreeHash(host->mimeTypes);
     rFreeHash(host->authFailures);
+    rFreeHash(host->clientConnections);
 
+    rFree(host->decoyPassword);
 #if ME_WEB_HTTP_AUTH
     // Free HTTP authentication configuration (realm, authType, algorithm come from config - not cloned)
     rFree(host->secret);
     rFree(host->opaque);
-    rFree(host->decoyPassword);
-#if ME_WEB_AUTH_BASIC
-    rFree(host->dummyUser.password);
-#endif
 #if ME_WEB_AUTH_DIGEST
     rFree(host->dummyDigestPassword);
     // Free nonce tracking hash table and stop cleanup timer
@@ -3010,18 +3395,24 @@ PUBLIC void webFreeHost(WebHost *host)
 
 PUBLIC int webGetFiberLimit(Json *config, int reserve)
 {
-    int maxConnections, maxFibers;
+    int64 maxConnections;
+    int   maxFibers, needed;
 
-    maxConnections = svaluei(jsonGet(config, 0, "web.limits.connections", "100"));
+    //  Read as getLimit does, so the fiber ceiling and the host agree on the connection limit
+    maxConnections = svalue(jsonGet(config, 0, "web.limits.connections", "100"));
+    if (maxConnections < 0) {
+        maxConnections = 100;
+    }
+    needed = (int) min(maxConnections, (int64) MAXINT - reserve) + reserve;
     maxFibers = svaluei(jsonGet(config, 0, "limits.fibers", "0"));
     if (maxFibers == 0) {
-        maxFibers = maxConnections + reserve;
-    } else if (maxFibers < maxConnections + reserve) {
+        maxFibers = needed;
+    } else if (maxFibers < needed) {
         rError("web",
                "limits.fibers is %d but web.limits.connections is %d. The fiber pool is the real "
                "ceiling, so connections beyond it are dropped without a response. Raise limits.fibers "
                "to %d, or lower web.limits.connections.",
-               maxFibers, maxConnections, maxConnections + reserve);
+               maxFibers, needed - reserve, needed);
     }
     return maxFibers;
 }
@@ -3069,7 +3460,10 @@ PUBLIC void webStopHost(WebHost *host)
     closeConnections(host);
 }
 
-/* Walk backwards because closing can resume a fiber that removes its connection from host->webs. */
+/*
+    Walk backwards because closing can resume a fiber that removes its connection from host->webs.
+    An idle keep-alive connection has no fiber to resume, so release it here.
+ */
 static void closeConnections(WebHost *host)
 {
     Web *web;
@@ -3077,7 +3471,11 @@ static void closeConnections(WebHost *host)
 
     for (i = rGetListLength(host->webs) - 1; i >= 0; i--) {
         if (i < rGetListLength(host->webs) && (web = rGetItem(host->webs, i)) != 0) {
-            rCloseSocket(web->sock);
+            if (web->idle) {
+                webFreeIdle(web);
+            } else {
+                rCloseSocket(web->sock);
+            }
         }
     }
 }
@@ -3132,10 +3530,8 @@ static WebListen *allocListen(WebHost *host, cchar *endpoint)
 #if ME_COM_SSL
         if (webSecureEndpoint(listen) < 0) {
             /*
-                Refuse to listen rather than accept connections that can never complete a
-                handshake. A device that cannot serve TLS must not come up pretending it can,
-                especially where a plaintext listener is also configured and would silently
-                carry the traffic instead.
+                Refuse to listen rather than accept connections that can never complete a handshake, or let a
+                plaintext listener silently carry the traffic instead.
              */
             rError("web", "Cannot secure endpoint %s - not listening", listen->endpoint);
             freeListen(listen);
@@ -3156,8 +3552,71 @@ static WebListen *allocListen(WebHost *host, cchar *endpoint)
         rFree(tok);
         return 0;
     }
+    rSetSocketAdmit(sock, (RSocketAdmit) admitConnection, (RSocketRelease) releaseConnection, host->parseTimeout);
     rFree(tok);
     return listen;
+}
+
+/*
+    Admit an accepted connection before it is given a fiber. Connections still in their TLS handshake have not
+    reached webAlloc, so they are counted here against web.limits.connections with the established ones.
+    Each client is also held to web.limits.connectionsPerClient, counted from admission until the socket is
+    freed, so one source cannot hold every slot. A trusted proxy carries many clients and is not held to it.
+ */
+static bool admitConnection(WebListen *listen, RSocket *sock, RSocket *client)
+{
+    WebHost   *host;
+    WebListen *lp;
+    cchar     *peer;
+    char      key[64];
+    ssize     clientCount;
+    int       count, next;
+
+    (void) sock;
+    host = listen->host;
+    count = host->connections;
+    for (ITERATE_ITEMS(host->listeners, lp, next)) {
+        count += lp->sock->handshakes;
+    }
+    //  An idle keep-alive connection holds no fiber and webAlloc reclaims it, so it does not count against admission
+    if (count - host->idleConnections >= host->maxConnections) {
+        rTrace("web", "Too many connections %d/%d", count, (int) host->maxConnections);
+        return 0;
+    }
+    peer = rGetSocketPeerAddress(client);
+    if (!webGetAddressKey(peer, key, sizeof(key))) {
+        return 1;
+    }
+    clientCount = (ssize) rLookupName(host->clientConnections, key);
+    if (host->maxClientConnections > 0 && clientCount >= host->maxClientConnections &&
+        !webIsTrustedProxy(host, peer)) {
+        rTrace("web", "Too many connections from %s %d/%d", peer, (int) clientCount, host->maxClientConnections);
+        return 0;
+    }
+    rAddName(host->clientConnections, key, (void*) (clientCount + 1), 0);
+    return 1;
+}
+
+static void releaseConnection(WebListen *listen, RSocket *sock, RSocket *client)
+{
+    (void) sock;
+    webReleaseClient(listen->host, client);
+}
+
+PUBLIC void webReleaseClient(WebHost *host, RSocket *sock)
+{
+    char  key[64];
+    ssize count;
+
+    if (!host || !webGetAddressKey(rGetSocketPeerAddress(sock), key, sizeof(key))) {
+        return;
+    }
+    count = (ssize) rLookupName(host->clientConnections, key);
+    if (count <= 1) {
+        rRemoveName(host->clientConnections, key);
+    } else {
+        rAddName(host->clientConnections, key, (void*) (count - 1), 0);
+    }
 }
 
 /*
@@ -3208,18 +3667,8 @@ PUBLIC int webSecureEndpoint(WebListen *listen)
     config = listen->host->config;
 
     /*
-        Configure this listener's own socket. These must NOT be set as process-wide defaults.
-
-        "tls.verify.client" asks whether this server requires and verifies a client certificate
-        (mutual TLS), and it is correctly false by default because few deployments want mTLS.
-        The process-wide default governs something different and nearly opposite: whether an
-        OUTBOUND socket verifies the certificate of the server it connects to. Routing a server
-        setting into that global turned "verify peers by default" into "verify nothing" for the
-        whole process the moment an https listener was configured - disabling certificate
-        verification on cloud sync, MQTT, the URL client and any integrator update channel.
-
-        rAcceptTls copies verifyPeer/verifyIssuer from the listener to each accepted connection,
-        so setting them here reaches every inbound connection and nothing else.
+        Configure this listener's socket only, never the process-wide defaults: those govern outbound
+        verification. rAcceptTls copies these settings to each accepted connection.
      */
     ciphers = jsonGet(config, 0, "tls.ciphers", 0);
     if (ciphers) {
@@ -3228,30 +3677,15 @@ PUBLIC int webSecureEndpoint(WebListen *listen)
         rFree(clist);
     }
     verifyClient = jsonGetBool(config, 0, "tls.verify.client", 0);
-    /*
-        An absent "tls.verify.issuer" must inherit the runtime default, which verifies. Reading it
-        as a plain boolean wrote an explicit 0 over the runtime's -1 "inherit", and the verify
-        callback waives every chain-establishment error when issuer verification is off - so a
-        listener that required a client certificate accepted one the caller had generated seconds
-        earlier, chaining to nothing. tls.authority is loaded and even sent as the CA hint list, so
-        nothing about the configuration suggests it is not being enforced.
-     */
+    //  Absent must be -1 (inherit the runtime default, which verifies), not 0, which disables chain verification
     verifyIssuer = jsonGet(config, 0, "tls.verify.issuer", 0) == 0 ? -1 :
                    (jsonGetBool(config, 0, "tls.verify.issuer", 1) ? 1 : 0);
     if (verifyClient && verifyIssuer == 0) {
-        /*
-            Refuse rather than silently upgrade: a client certificate that chains to nothing is not
-            an identity, and an operator who wants any certificate at all should have to say so
-            somewhere this code can see it.
-         */
         rError("web", "tls.verify.client requires tls.verify.issuer: a client certificate that "
                "does not chain to tls.verify.authority is not an identity");
         return R_ERR_BAD_ARGS;
     }
-    /*
-        Use a dedicated client-certificate authority. Outbound roots or system public CAs must not grant mTLS
-        identities.
-     */
+    //  Outbound roots and system CAs must not grant mTLS identities, so require a dedicated authority
     authority = verifyClient ? rGetFilePath(jsonGet(config, 0, "tls.verify.authority", 0)) : NULL;
     if (verifyClient && !authority) {
         rError("web", "tls.verify.client requires tls.verify.authority: the CA that issues client certificates");
@@ -3314,20 +3748,23 @@ static int getLimit(WebHost *host, cchar *field, cchar *defaultValue)
     return (int) min(value, MAXINT);
 }
 
+/*
+    Largest timeout in Ticks. A quarter of the Ticks range is effectively infinite and leaves room
+    to add it to rGetTicks().
+ */
+#define WEB_MAX_TIMEOUT (MAXINT64 / 4)
+
 static Ticks getTimeout(WebHost *host, cchar *field, cchar *defaultValue)
 {
     int64 value;
 
-    /*
-        Timeouts are configured in seconds and stored as Ticks (milliseconds).
-        Clamp so the conversion to milliseconds cannot overflow.
-     */
+    //  Configured in seconds, stored as Ticks. Clamp so neither the conversion nor a later deadline overflows.
     value = svalue(jsonGet(host->config, 0, field, defaultValue));
     if (value < 0) {
         rError("web", "Configuration %s must not be negative; using default %s", field, defaultValue);
         value = svalue(defaultValue);
-    } else if (value > MAXINT64 / TPS) {
-        value = MAXINT64 / TPS;
+    } else if (value > WEB_MAX_TIMEOUT / TPS) {
+        value = WEB_MAX_TIMEOUT / TPS;
     }
     return (Ticks) value * TPS;
 }
@@ -3339,8 +3776,7 @@ static Ticks getTimeout(WebHost *host, cchar *field, cchar *defaultValue)
  */
 #if ME_WIN_LIKE
 /*
-    Name the SID for a diagnostic. The caller supplies the buffer: a message naming two SIDs
-    evaluates both before formatting either, so a shared buffer would print one twice.
+    Name the SID for a diagnostic. The caller supplies the buffer because one message may name two SIDs.
  */
 static cchar *sidName(SID *sid, char *buf, size_t bufsize)
 {
@@ -3355,8 +3791,7 @@ static cchar *sidName(SID *sid, char *buf, size_t bufsize)
 }
 
 /*
-    Six distinct conditions used to share one message, which told an operator nothing they could
-    act on. Each now names itself.
+    Test that a directory is private to the runtime user. Each failure logs its own reason.
  */
 static bool privateUploadDir(cchar *path, int uid)
 {
@@ -3409,13 +3844,8 @@ static bool privateUploadDir(cchar *path, int uid)
         goto done;
     }
     /*
-        The same principals the DACL check below permits to write. An owner can do nothing that the
-        DACL does not already allow that principal to do, so demanding the process user alone
-        rejected directories that are private by every useful measure. Windows makes
-        BUILTIN\Administrators the owner of whatever a member of that group creates when the
-        "default owner for objects created by members of the Administrators group" policy says so,
-        which covers every directory an elevated service creates - including the one checkUploadDir
-        creates for itself a few lines above.
+        Accept the same owners the DACL check permits to write. Windows may make Administrators the owner of
+        directories an elevated service creates.
      */
     if (!EqualSid(owner, user->User.Sid) &&
         !IsWellKnownSid(owner, WinLocalSystemSid) &&
@@ -3477,21 +3907,8 @@ static bool privateUploadDir(cchar *path, int uid)
 #endif
 
 /*
-    Default to the application's state area, never the shared system temporary directory.
-    Explicit directories must already exist. Reject writable-by-others directories even with
-    the sticky bit: upload storage is private application state.
- */
-/*
-    The identity the server will actually run as.
-
-    Binding a privileged port needs root, so a root-started server drops to web.user only after its
-    listeners are up - after this check has run. Validating the upload directory against the current
-    euid therefore asserted a property of an identity the server was about to stop having: a
-    root-owned directory passed startup and then failed every write for the life of the process,
-    while one owned by the runtime user failed startup outright.
-
-    Only root acts on web.user, so an embedder that never drops privileges is unaffected and the
-    library is told the identity rather than guessing it.
+    The identity the server will run as. A root-started server drops to web.user after its listeners
+    are up, which is after the upload directory is checked, so check against this rather than the current euid.
  */
 static int runtimeUid(WebHost *host)
 {
@@ -3499,8 +3916,8 @@ static int runtimeUid(WebHost *host)
     struct passwd *pp;
     cchar         *user;
 
-    //  The same default the web command drops to, so the upload directory is owned by that account
-    if (geteuid() == 0 && (user = jsonGet(host->config, 0, "web.user", ME_WEB_USER)) != 0 && *user &&
+    //  Only a configured web.user names a drop target. A root embedder that never drops runs as root.
+    if (geteuid() == 0 && (user = jsonGet(host->config, 0, "web.user", NULL)) != 0 && *user &&
         (pp = getpwnam(user)) != 0) {
         return (int) pp->pw_uid;
     }
@@ -3526,18 +3943,9 @@ static void grantFullControl(EXPLICIT_ACCESS_A *ea, PSID sid)
 }
 
 /*
-    Create a directory carrying an explicit DACL that grants only the process user, LocalSystem and
-    Administrators - the same three principals privateUploadDir accepts.
-
-    osdep.h maps mkdir(a, b) to _mkdir(a) and discards the mode, documented there as an acceptable
-    tradeoff, so a directory created that way simply inherits its parent's ACEs. Where the parent
-    grants write to Users - a build agent workspace, or a directory created off a drive root - the
-    server created a directory that its own privateUploadDir then correctly refused, and so refused
-    to start. Fix the creation, not the check: accepting an inherited Users ACE would make upload
-    storage world-writable on exactly the machines where that matters.
-
-    An existing directory is left alone and reported as usable; the caller validates it. Taking
-    ownership of a directory somebody else provisioned is not this code's decision to make.
+    Create a directory with an explicit DACL granting only the process user, LocalSystem and Administrators,
+    the principals privateUploadDir accepts. mkdir on Windows discards the mode and inherits the parent's ACEs.
+    An existing directory is left alone for the caller to validate.
  */
 static int makeRuntimeDir(cchar *path, int uid)
 {
@@ -3649,7 +4057,7 @@ static int makeRuntimeDir(cchar *path, int uid)
      */
     if (created && (uid_t) uid != geteuid()) {
         rc = R_ERR_CANT_OPEN;
-        if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) >= 0) {
+        if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
             if (fstat(fd, &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == geteuid() &&
                 fchown(fd, (uid_t) uid, (gid_t) -1) == 0) {
                 rc = 0;
@@ -3666,6 +4074,11 @@ static int makeRuntimeDir(cchar *path, int uid)
 }
 #endif /* ME_WIN_LIKE */
 
+/*
+    Default to the application's state area, never the shared system temporary directory.
+    Explicit directories must already exist. Reject writable-by-others directories even with
+    the sticky bit: upload storage is private application state.
+ */
 static int checkUploadDir(WebHost *host)
 {
     char *state;
@@ -3681,10 +4094,7 @@ static int checkUploadDir(WebHost *host)
         if (!state) {
             return R_ERR_CANT_OPEN;
         }
-        /*
-            The state directory has to be traversable by the runtime user for the upload directory
-            inside it to be reachable at all.
-         */
+        //  The runtime user must be able to traverse the state directory to reach the upload directory
         if (makeRuntimeDir(state, uid) < 0 || !privateUploadDir(state, uid)) {
             rError("web", "State directory %s must be a private directory owned by the server user", state);
             rFree(state);
@@ -3706,17 +4116,8 @@ static int checkUploadDir(WebHost *host)
 #endif /* ME_WEB_UPLOAD */
 
 /*
-    The set of methods the server accepts, from "web.methods".
-
-    This used to be read from the CORS response header "web.headers.Access-Control-Allow-Methods".
-    That header answers "what may a browser attempt cross-origin"; this hash answers "what may any
-    client do here", and it is the only method gate the server has. Setting the header to satisfy a
-    browser preflight therefore widened authorization for every route without its own "methods"
-    array - including the file handler's PUT and DELETE over the document root.
-
-    PUT and DELETE are not accepted from this host-wide default. They mutate the document root and
-    there is no safe default under which a catch-all route should accept them, so a route must list
-    them itself.
+    The set of methods the server accepts, from "web.methods", not the CORS Allow-Methods header.
+    PUT and DELETE mutate the document root, so only a route's own methods array can grant them.
  */
 static void initMethods(WebHost *host)
 {
@@ -3756,6 +4157,21 @@ static char *flipCase(cchar *name)
     return 0;
 }
 
+#if !ME_WIN_LIKE
+/*
+    Stat without following a final symbolic link. ESP32, FreeRTOS and VxWorks libcs have no lstat, and
+    their file systems have no symbolic links, so stat is equivalent there.
+ */
+static int statNoFollow(cchar *path, struct stat *info)
+{
+#if ME_UNIX_LIKE
+    return lstat(path, info);
+#else
+    return stat(path, info);
+#endif
+}
+#endif
+
 /*
     Probe case folding inside the document root, whose filesystem may differ from its parent. Default to folding
     when inconclusive. Mixed case-sensitive and case-folding mounts below the root are unsupported.
@@ -3763,11 +4179,7 @@ static char *flipCase(cchar *name)
 static bool detectCaseFolding(cchar *documents)
 {
 #if ME_WIN_LIKE
-    /*
-        NTFS preserves case and does not distinguish it, and the Win32 layer folds regardless of the
-        volume. Windows also accepts 8.3 short names and trailing dots, so a byte-exact gate is
-        never right here.
-     */
+    //  Win32 folds case and accepts 8.3 short names and trailing dots, so names never match byte-exact
     (void) documents;
     return 1;
 #else
@@ -3788,8 +4200,9 @@ static bool detectCaseFolding(cchar *documents)
         }
         path = rJoinFile(documents, dp->d_name);
         probe = rJoinFile(documents, alt);
-        if (lstat(path, &info) == 0) {
-            folds = lstat(probe, &altInfo) == 0 && altInfo.st_ino == info.st_ino && altInfo.st_dev == info.st_dev;
+        if (statNoFollow(path, &info) == 0) {
+            folds = statNoFollow(probe, &altInfo) == 0 && altInfo.st_ino == info.st_ino &&
+                    altInfo.st_dev == info.st_dev;
             probed = 1;
         }
         rFree(path);
@@ -3802,18 +4215,120 @@ static bool detectCaseFolding(cchar *documents)
 }
 
 /*
-    Filename patterns that are never served, whatever the routes say.
+    Test whether a route literal names an existing document by a spelling other than the stored one
+    (Unicode normalization or case). Such a route guards nothing: the stored spelling misses it.
+ */
+static bool isMisspelledRoute(WebHost *host, cchar *match)
+{
+#if ME_UNIX_LIKE
+    struct dirent *dp;
+    struct stat   info;
+    DIR           *dirp;
+    char          *copy, *name, *tok;
+    int           dir, fd, next;
+    bool          found, misspelled;
 
-    The file handler serves any regular file under the document root that a route matched, and a
-    route matches on the path prefix, so a filename policy cannot be expressed as a route at all.
-    Anything that lands in the document tree - by a build step, a deployment script, an editor, or
-    a git clone - is otherwise reachable: ".env" carries cloud credentials, and a single fetch of
-    "/.git/HEAD" confirms the object store is there, after which every secret ever committed is
-    retrievable.
+    for (name = (char*) match; *name && !(*name & 0x80); name++) {
+    }
+    if (*name == '\0' || (dir = open(host->canonicalDocs, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+        //  ASCII literals differ from the stored name at most by case, which route matching folds
+        return 0;
+    }
+    misspelled = 0;
+    copy = sclone(match);
+    for (name = stok(copy, "/", &tok); name && !misspelled; name = stok(NULL, "/", &tok)) {
+        if (fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) < 0) {
+            //  Names nothing that exists, so no other spelling reaches it either
+            break;
+        }
+        found = 0;
+        if ((fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0) {
+            if ((dirp = fdopendir(fd)) != 0) {
+                while ((dp = readdir(dirp)) != 0) {
+                    if (host->foldCase ? scaselessmatch(dp->d_name, name) : smatch(dp->d_name, name)) {
+                        found = 1;
+                        break;
+                    }
+                }
+                closedir(dirp);
+            } else {
+                close(fd);
+            }
+        }
+        if (!found) {
+            misspelled = 1;
+        } else if (!S_ISDIR(info.st_mode) || (next = openat(dir, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+            break;
+        } else {
+            close(dir);
+            dir = next;
+        }
+    }
+    close(dir);
+    rFree(copy);
+    return misspelled;
+#elif ME_WIN_LIKE
+    char   *actual, *path, *cp;
+    size_t docsLen;
+    bool   misspelled;
 
-    Matched against every path segment, so "/.git/objects/ab/cdef" is refused and not merely
-    "/.git". Configuring "web.deny" replaces this list rather than adding to it, so a site that
-    genuinely serves ".well-known/" can do so, but has to say so - which is the point.
+    for (cp = (char*) match; *cp && !(*cp & 0x80); cp++) {
+    }
+    if (*cp == '\0') {
+        return 0;
+    }
+    path = rJoinFile(host->canonicalDocs, match);
+    if ((cp = &path[slen(path)]) > path && (cp[-1] == '/' || cp[-1] == '\\')) {
+        cp[-1] = '\0';
+    }
+    misspelled = 0;
+    if ((actual = rGetRealPath(path)) != 0) {
+        docsLen = slen(host->canonicalDocs);
+        for (cp = actual; *cp; cp++) {
+            if (*cp == '\\') {
+                *cp = '/';
+            }
+        }
+        for (cp = &path[docsLen]; *cp; cp++) {
+            if (*cp == '\\') {
+                *cp = '/';
+            }
+        }
+        misspelled = !scaselessmatch(&actual[docsLen], &path[docsLen]);
+        rFree(actual);
+    }
+    rFree(path);
+    return misspelled;
+#else
+    (void) host;
+    (void) match;
+    return 0;
+#endif
+}
+
+/*
+    Refuse to start with a route that cannot guard what it names
+ */
+static int checkRouteSpelling(WebHost *host)
+{
+    WebRoute *route;
+    int      next, rc;
+
+    rc = 0;
+    for (ITERATE_ITEMS(host->routes, route, next)) {
+        if (route->match && *route->match && isMisspelledRoute(host, route->match)) {
+            rError("web", "Route \"%s\" is not spelled as the document it names is stored, so it guards nothing. "
+                   "Write the route in the stored spelling.", route->match);
+            rc = R_ERR_BAD_ARGS;
+        }
+    }
+    return rc;
+}
+
+/*
+    Filename patterns that are never served, whatever the routes say. Routes match on path prefix, so they cannot
+    express a filename policy (".env", ".git"). Matched against every path segment.
+    Configuring "web.deny" replaces this list rather than adding to it.
  */
 static cchar *defaultDeny[] = {
     ".*",                                       /* dot-files and dot-directories */
@@ -3834,7 +4349,7 @@ static void initDeny(WebHost *host)
     if ((denyId = jsonGetId(host->config, 0, "web.deny")) >= 0) {
         for (ITERATE_JSON_ID(host->config, denyId, item, i)) {
             if (item->value && *item->value) {
-                rAddItem(host->deny, sclone(item->value));
+                rAddItem(host->deny, slower(sclone(item->value)));
             }
         }
         if (rLookupStringItem(host->deny, ".*") < 0) {
@@ -3843,7 +4358,7 @@ static void initDeny(WebHost *host)
         return;
     }
     for (i = 0; defaultDeny[i]; i++) {
-        rAddItem(host->deny, sclone(defaultDeny[i]));
+        rAddItem(host->deny, slower(sclone(defaultDeny[i])));
     }
 }
 
@@ -3967,26 +4482,14 @@ static void parseCacheControl(WebRoute *route, Json *json, int id)
 }
 
 /*
-    Initialize the request routes for the host. Routes match a URL to a request handler and required authenticated role.
- */
-/*
-    Warn about route keys the server does not understand.
-
-    A route is the only authorization gate in the server, and its keys are the whole of that gate's
-    configuration. A typo in "role" or "authType" therefore does not produce a misconfigured route -
-    it produces an *unauthenticated* one, silently, because an unrecognised key simply is not read.
-    That failure is invisible until someone tests the route from outside, which is the wrong moment
-    to discover it.
-
-    Warn rather than refuse: a downstream product may legitimately carry its own keys in the route
-    table, and failing to start is a worse outcome than a loud log line. The warning names the route
-    so it can be found.
+    Warn about unknown route keys: a mistyped "role" or "authType" leaves the route unauthenticated.
+    Warn rather than refuse, as an application may carry its own keys in the route table.
  */
 static void checkRouteKeys(cchar *match, Json *json, int id)
 {
     static cchar *known[] = {
-        "match", "role", "redirect", "trim", "handler", "stream", "validate", "xsrf",
-        "compressed", "methods", "cache", "authType", "algorithm", 0
+        "match", "role", "redirect", "trim", "handler", "stream", "upload", "validate", "webSockets", "xsrf",
+        "crossSite", "compressed", "methods", "cache", "authType", "algorithm", 0
     };
     JsonNode     *child;
     int          i, found;
@@ -4009,6 +4512,9 @@ static void checkRouteKeys(cchar *match, Json *json, int id)
     }
 }
 
+/*
+    Initialize the request routes for the host. Routes match a URL to a request handler and required authenticated role.
+ */
 static void initRoutes(WebHost *host)
 {
     Json     *json;
@@ -4022,12 +4528,7 @@ static void initRoutes(WebHost *host)
     routes = jsonGetNode(json, 0, "web.routes");
 
     if (routes == 0) {
-        /*
-            Fail closed. A host with no route table has not been configured, and the catch-all
-            carried no role at all - so a server whose routes failed to load served the whole
-            document tree to anonymous clients, silently, with checkRouteKeys never reached because
-            there were no routes to check.
-         */
+        //  Fail closed: without a route table, only the admin role may reach the document root
         rError("web", "No web.routes configured. Serving the document root to the 'admin' role only. "
                "Declare web.routes, using [{}] for an unauthenticated catch-all.");
         rp = rAllocType(WebRoute);
@@ -4046,7 +4547,9 @@ static void initRoutes(WebHost *host)
                 Slash-ended patterns match prefixes; others match whole segments and subtrees. Empty matches all; /
                 matches exactly.
              */
-            match = rp->match = jsonGet(json, id, "match", "");
+            rp->match = jsonGet(json, id, "match", "");
+            canonicalMatch(rp);
+            match = rp->match;
             rp->exact = (!match || slen(match) == 0 ||
                          (slen(match) > 0 && match[slen(match) - 1] == '/' && !smatch(match, "/"))
                          ) ? 0 : 1;
@@ -4055,11 +4558,12 @@ static void initRoutes(WebHost *host)
             rp->trim = jsonGet(json, id, "trim", 0);
             rp->handler = jsonGet(json, id, "handler", "file");
             rp->stream = jsonGetBool(json, id, "stream", 0);
-            /*
-                Absent means "validate whatever the signature file describes". The route key used to
-                default to off, so a server configured with web.signatures.enable - the documented
-                way to turn validation on - loaded the signature file and validated nothing.
-             */
+            rp->webSockets = jsonGetBool(json, id, "webSockets", 0);
+            //  Uploads stage files on disk, so a route takes them only when it says so
+            rp->upload = jsonGetBool(json, id, "upload", 0);
+            //  Accept state-changing requests from pages of other sites, e.g. an identity provider callback
+            rp->crossSite = jsonGetBool(json, id, "crossSite", 0);
+            //  Absent means validate whatever the signature file describes
             rp->validate = jsonGet(json, id, "validate", 0) == 0 ? WEB_VALIDATE_DEFAULT :
                            (jsonGetBool(json, id, "validate", 0) ? WEB_VALIDATE_ON : WEB_VALIDATE_OFF);
             rp->xsrf = jsonGetBool(json, id, "xsrf", 0);
@@ -4087,7 +4591,98 @@ static void initRoutes(WebHost *host)
             checkRouteKeys(match, json, id);
             rAddItem(host->routes, rp);
         }
+        checkRouteShadows(host);
     }
+}
+
+/*
+    Request paths are absolute, decoded and normalized, so a match in any other form never selects a request and
+    its role protects nothing. Rewrite a missing leading "/" and dot or empty segments to the form requests arrive
+    in. A match holding a backslash or control byte cannot be rewritten: such a path is refused before routing.
+ */
+static void canonicalMatch(WebRoute *rp)
+{
+    char  *absolute, *normal;
+    cchar *cp;
+
+    if (!*rp->match) {
+        return;
+    }
+    absolute = *rp->match == '/' ? sclone(rp->match) : sjoin("/", rp->match, NULL);
+    normal = webNormalizePath(absolute);
+    rFree(absolute);
+    for (cp = rp->match; *cp && *cp != '\\' && (uchar) *cp >= 0x20 && *cp != 0x7f; cp++) {
+    }
+    if (!normal || *cp) {
+        rError("web", "Route match '%s' is not a request path and can never match a request", rp->match);
+        rFree(normal);
+    } else if (!smatch(normal, rp->match)) {
+        rError("web", "Route match '%s' is not in canonical request form, using '%s'", rp->match, normal);
+        rp->match = normal;
+        rp->freeMatch = 1;
+    } else {
+        rFree(normal);
+    }
+}
+
+/*
+    Routes are selected first-match, before the method is considered. Report a role route that an earlier route
+    with a different or no role covers entirely: its role is never applied.
+ */
+static void checkRouteShadows(WebHost *host)
+{
+    WebRoute *early, *late;
+    size_t   len;
+    bool     covered;
+    int      i, j;
+
+    for (j = 1; j < rGetListLength(host->routes); j++) {
+        late = rGetItem(host->routes, j);
+        if (!late->role || smatch(late->role, "public")) {
+            continue;
+        }
+        for (i = 0; i < j; i++) {
+            early = rGetItem(host->routes, i);
+            if (early->role && smatch(early->role, late->role)) {
+                continue;
+            }
+            len = slen(early->match);
+            covered = host->foldCase ? sncaselesscmp(late->match, early->match, len) == 0 :
+                      sstarts(late->match, early->match);
+            if (len == 0 || (covered && (!early->exact || late->match[len] == '\0' || late->match[len] == '/'))) {
+                rError("web", "Route '%s' (role '%s') is never selected: the earlier route '%s' takes its requests",
+                       late->match, late->role, len ? early->match : "(catch-all)");
+                break;
+            }
+        }
+    }
+}
+
+/*
+    An entry without "from" redirects every request, so a misspelled key or an unparseable "from" must not be
+    installed.
+ */
+static bool checkRedirect(Json *json, int id, cchar *from)
+{
+    JsonNode *child;
+    cchar    *scheme, *host, *path, *query, *hash;
+    char     *buf;
+    int      port;
+
+    for (ITERATE_JSON_KEY(json, id, NULL, child, cid)) {
+        if (!smatch(child->name, "from") && !smatch(child->name, "to") && !smatch(child->name, "status")) {
+            rError("web", "Redirect has unknown key '%s'. The redirect is ignored.", child->name);
+            return 0;
+        }
+    }
+    if (from) {
+        if ((buf = webParseUrl(from, &scheme, &host, &port, &path, &query, &hash)) == 0) {
+            rError("web", "Cannot parse redirect 'from' '%s'. The redirect is ignored.", from);
+            return 0;
+        }
+        rFree(buf);
+    }
+    return 1;
 }
 
 static void initRedirects(WebHost *host)
@@ -4111,6 +4706,9 @@ static void initRedirects(WebHost *host)
         to = jsonGet(json, id, "to", 0);
         if (!status || !to) {
             rError("web", "Bad redirection. Missing from, status or target");
+            continue;
+        }
+        if (!checkRedirect(json, id, from)) {
             continue;
         }
         redirect = rAllocType(WebRedirect);
@@ -4187,7 +4785,15 @@ static int loadAuth(WebHost *host)
 {
     Json     *json;
     JsonNode *users, *user;
-    cchar    *algorithm, *username, *password, *role, *secret;
+    cchar    *algorithm, *username, *password, *role;
+#if ME_WEB_HTTP_AUTH
+    cchar    *secret;
+    char     *boot;
+#endif
+#if ME_WEB_AUTH_DIGEST
+    WebRoute *route;
+    int      next;
+#endif
 
 
     json = host->config;
@@ -4203,10 +4809,8 @@ static int loadAuth(WebHost *host)
         return R_ERR_BAD_ARGS;
     }
 
-#if ME_WEB_HTTP_AUTH
-    // Load HTTP authentication settings (use config strings directly - they persist with host->config)
+    //  Config strings persist with host->config, so they are referenced, not copied
     host->realm = jsonGet(json, 0, "web.auth.realm", host->name ? host->name : WEB_REALM);
-    host->authType = jsonGet(json, 0, "web.auth.authType", "basic");
     algorithm = jsonGet(json, 0, "web.auth.algorithm", "SHA-256");
     if (algorithm && (!smatch(algorithm, "MD5") && !smatch(algorithm, "SHA-256"))) {
         rError("web", "Unsupported digest algorithm '%s'. Valid: MD5, SHA-256. Defaulting to SHA-256.", algorithm);
@@ -4214,6 +4818,9 @@ static int loadAuth(WebHost *host)
     } else {
         host->algorithm = algorithm;
     }
+#if ME_WEB_HTTP_AUTH
+    // Load HTTP authentication settings
+    host->authType = jsonGet(json, 0, "web.auth.authType", "basic");
     host->digestTimeout = svaluei(jsonGet(json, 0, "web.timeouts.digest", "60"));
     if (host->digestTimeout <= 0 || host->digestTimeout > 3600) {
         host->digestTimeout = 60;
@@ -4223,13 +4830,13 @@ static int loadAuth(WebHost *host)
         rError("web", "Cannot generate authentication opaque");
         return R_ERR_CANT_INITIALIZE;
     }
-    // Generate random secret if not provided
+    //  Key the nonce MAC per process, like the replay table, so an old nonce cannot pass as fresh after a restart
     secret = jsonGet(json, 0, "web.auth.secret", 0);
-    if (secret) {
-        host->secret = sclone(secret);
+    if ((boot = cryptID(64)) != 0 && secret) {
+        host->secret = sfmt("%s:%s", secret, boot);
+        rFree(boot);
     } else {
-        // Generate 64-character random alphanumeric ID for HMAC secret
-        host->secret = cryptID(64);
+        host->secret = boot;
     }
 
     if (!host->secret || !*host->secret) {
@@ -4241,6 +4848,14 @@ static int loadAuth(WebHost *host)
     // Initialize nonce tracking for replay protection
     // Use R_DYNAMIC_VALUE since we're storing allocated WebNonceEntry pointers, not strings
     host->trackNonces = jsonGetBool(json, 0, "web.auth.track", 1);
+    if (!host->trackNonces) {
+        for (ITERATE_ITEMS(host->routes, route, next)) {
+            if (route->authType && scaselessmatch(route->authType, "digest")) {
+                rInfo("web", "web.auth.track is false: Digest replay protection is disabled. Use only for benchmarks.");
+                break;
+            }
+        }
+    }
     host->nonces = rAllocHash(0, R_TEMPORAL_NAME | R_DYNAMIC_VALUE);
     host->nonceUsers = rAllocHash(0, R_TEMPORAL_NAME | R_STATIC_VALUE);
     if (host->maxDigest <= 0) {
@@ -4264,9 +4879,7 @@ static int loadAuth(WebHost *host)
             }
         }
     }
-#if ME_WEB_HTTP_AUTH
     webInitAuthDummy(host);
-#endif
     return 0;
 }
 
@@ -4328,9 +4941,15 @@ PUBLIC void webSetHostDefaultIP(WebHost *host, cchar *ip)
 
 #define isWhite(c) ((c) == ' ' || (c) == '\t')
 
-/*
-    Limit Content-Length to ssize so ILP32 stores cannot truncate it.
- */
+//  Bound on discarding an unread request body after an early response, before the connection is reset
+#ifndef ME_WEB_LINGER_LIMIT
+    #define ME_WEB_LINGER_LIMIT   (64 * 1024)
+#endif
+#ifndef ME_WEB_LINGER_TIMEOUT
+    #define ME_WEB_LINGER_TIMEOUT (2 * TPS)
+#endif
+
+//  Limit Content-Length to ssize so ILP32 stores cannot truncate it
 #define WEB_MAX_CONTENT_LENGTH ((int64) MAXSSIZE - 1 < MAXINT64 / 2 ? (int64) MAXSSIZE - 1 : MAXINT64 / 2)
 
 /*
@@ -4358,16 +4977,16 @@ static cchar validHeaderChars[128] = {
  */
 #define WEB_HTTP_HEADER_SIZE 1024
 
-/*
-    Maximum length of a request method. The longest standard verb is OPTIONS; this leaves room for
-    extension verbs while bounding what reaches the Digest HA2 preimage and the trace log.
- */
+//  Maximum request method length: room for extension verbs while bounding the Digest HA2 input and trace log
 #define WEB_MAX_METHOD       24
 
 /************************************ Forwards *********************************/
 
 static bool authenticateRequest(Web *web);
 static bool authorizeRoute(Web *web, WebRoute *route);
+static bool isPreflight(Web *web);
+static bool sameSiteRequest(Web *web);
+static bool matchMediaType(cchar *value, cchar *type);
 static void logAuthFailure(Web *web, cchar *reason);
 static bool authorizeSignature(Web *web);
 static bool isValidated(Web *web);
@@ -4381,11 +5000,8 @@ static int parseHeaders(Web *web, size_t headerSize);
 static int parseMethod(Web *web, cchar *method);
 static int parseRequestLine(Web *web, char *line);
 /*
-    Parse an HTTP date header into seconds since the epoch.
-
-    rParseHttpDate returns ticks (milliseconds), matching rGetHttpDate and rParseIsoDate.
-    Web's conditional-request fields are time_t seconds, because they are compared against
-    stat's st_mtime. Convert here so the conversion lives in one place.
+    Parse an HTTP date header into seconds since the epoch, for comparison with st_mtime.
+    rParseHttpDate returns milliseconds.
  */
 static time_t parseDateHeader(cchar *value)
 {
@@ -4396,7 +5012,7 @@ static time_t parseDateHeader(cchar *value)
 }
 
 
-static bool parseEtags(Web *web, cchar *value);
+static bool parseEtags(RList **list, cchar *value);
 static bool parseRangeHeader(Web *web, char *header);
 static char *parseRangePos(char *str, int64 *value);
 static int processBody(Web *web);
@@ -4413,6 +5029,7 @@ static bool validateRequest(Web *web);
 static int webActionHandler(Web *web);
 static void webProcessRequest(Web *web);
 static void webSetupKeepAliveWait(Web *web);
+static bool reclaimIdle(WebHost *host);
 
 /************************************* Code ***********************************/
 /*
@@ -4430,16 +5047,18 @@ PUBLIC int webAlloc(WebListen *listen, RSocket *sock)
 
     host = listen->host;
 
-    if (host->connections >= host->maxConnections) {
+    if (host->connections >= host->maxConnections && !reclaimIdle(host)) {
         /*
             We choose not to generate a 503 response when overloaded like this.
             This is better for DOS protection.
          */
         rTrace("web", "Too many connections %d/%d", (int) host->connections, (int) host->maxConnections);
+        webReleaseClient(host, sock);
         rFreeSocket(sock);
         return R_ERR_TOO_MANY;
     }
     if ((web = rAllocType(Web)) == 0) {
+        webReleaseClient(host, sock);
         rFreeSocket(sock);
         return R_ERR_MEMORY;
     }
@@ -4479,15 +5098,13 @@ PUBLIC int webAlloc(WebListen *listen, RSocket *sock)
  */
 PUBLIC void webFree(Web *web)
 {
-    /*
-        Freeing the socket can resume a fiber that frees this connection. Prevent nested cleanup from freeing it
-        twice.
-     */
+    //  Freeing the socket can resume a fiber that frees this connection, so guard against nested cleanup
     if (web->freeing) {
         return;
     }
     web->freeing = 1;
     rRemoveItem(web->host->webs, web);
+    webReleaseClient(web->host, web->sock);
     rFreeSocket(web->sock);
     rFreeBuf(web->rx);
     freeWebFields(web, 0);
@@ -4525,12 +5142,7 @@ PUBLIC void webFreeRanges(Web *web)
  */
 static void freeWebFields(Web *web, bool keepAlive)
 {
-    /*
-        Saved across the memset below when the connection is kept alive, and unused otherwise.
-        Initialized at the declaration because the save and the restore sit in separate
-        "if (keepAlive)" blocks, which MSVC's flow analysis cannot correlate: it reports every
-        one of these as possibly uninitialized at the restore. The values are dead either way.
-     */
+    //  Saved across the memset for keep-alive. Initialized to quiet MSVC's maybe-uninitialized warnings.
     RSocket   *sock = NULL;
     RFiber    *fiber = NULL;
     WebListen *listen = NULL;
@@ -4567,12 +5179,13 @@ static void freeWebFields(Web *web, bool keepAlive)
     rFree(web->sessionId);
     rFree(web->role);
     web->role = 0;
+    //  Session authentication sets the username too, so it is freed whether or not HTTP auth is compiled
+    rFree(web->username);
     rFreeHash(web->txHeaders);
 
 #if ME_WEB_HTTP_AUTH
     rFree(web->authType);
     rFree(web->authDetails);
-    rFree(web->username);
     rFree(web->password);
 #if ME_WEB_AUTH_DIGEST
     rFree(web->algorithm);
@@ -4594,6 +5207,10 @@ static void freeWebFields(Web *web, bool keepAlive)
 #endif
     webFreeRanges(web);
     rFree(web->ifMatch);
+    rFreeList(web->matchEtags);
+#if ME_WEB_SESSIONS
+    webFreeRetiredSessions(web);
+#endif
 
 #if ME_COM_WEBSOCK
     if (web->webSocket) {
@@ -4700,6 +5317,10 @@ static void webProcessRequest(Web *web)
     int     mask;
 
     host = web->host;
+    if (web->idle) {
+        web->idle = 0;
+        host->idleConnections--;
+    }
     if (!web->sock || !web->sock->wait) {
         return;
     }
@@ -4724,7 +5345,7 @@ static void webProcessRequest(Web *web)
         if (!host->fiberBlocks || blockResult == 0) {
 #endif
         web->fiber = rGetFiber();
-        /* Disarm the idle wait while this fiber owns the request, including waits elsewhere. */
+        //  Disarm the idle wait while this fiber owns the request
         rSetWaitHandler(web->sock->wait, NULL, NULL, 0, 0, 0);
 
         while (!web->close) {
@@ -4762,6 +5383,10 @@ static void webProcessRequest(Web *web)
     }
 #endif
     }
+    if (web->wroteHeaders && web->rxRemaining > 0) {
+        //  A response sent before the body was read is lost if closing with unread input resets the connection
+        rLingerSocket(web->sock, ME_WEB_LINGER_LIMIT, rGetTicks() + ME_WEB_LINGER_TIMEOUT);
+    }
     if (host->flags & WEB_SHOW_REQ_HEADERS) {
         rLog("raw", "web", "Disconnect: %s (fd %d)\n", web->listen->endpoint, web->sock->fd);
     }
@@ -4778,6 +5403,23 @@ static void webSetupKeepAliveWait(Web *web)
 {
     Ticks deadline;
 
+    /*
+        Release buffers the last request grew so an idle client cannot pin them. The rx and header buffers are
+        always needed, so only an oversized one is replaced.
+     */
+    rFreeBuf(web->body);
+    web->body = 0;
+    rFreeBuf(web->buffer);
+    web->buffer = 0;
+    if (rGetBufSize(web->rx) > ME_BUFSIZE) {
+        rFreeBuf(web->rx);
+        web->rx = rAllocBuf(ME_BUFSIZE);
+    }
+    if (rGetBufSize(web->rxHeaders) > ME_BUFSIZE) {
+        rFreeBuf(web->rxHeaders);
+        web->rxHeaders = rAllocBuf(ME_BUFSIZE);
+    }
+
     //  Calculate inactivity timeout deadline
     if (rGetTimeouts()) {
         deadline = rGetTicks() + web->host->inactivityTimeout;
@@ -4786,6 +5428,44 @@ static void webSetupKeepAliveWait(Web *web)
     }
     //  Setup wait handler
     rSetWaitHandler(web->sock->wait, (RWaitProc) webProcessRequest, web, R_READABLE, deadline, 0);
+    web->idle = 1;
+    web->host->idleConnections++;
+}
+
+/*
+    Close the least recently active idle keep-alive connection to make room for a new one. An idle client can
+    reconnect, so it must not keep a slot from a client that needs one. Runs on the new connection's fiber.
+ */
+static bool reclaimIdle(WebHost *host)
+{
+    Web *web, *idle;
+    int next;
+
+    idle = 0;
+    for (ITERATE_ITEMS(host->webs, web, next)) {
+        if (web->idle && (!idle || web->sock->activity < idle->sock->activity)) {
+            idle = web;
+        }
+    }
+    if (!idle) {
+        return 0;
+    }
+    rTrace("web", "Closing idle connection %lld to admit a new connection", idle->conn);
+    webFreeIdle(idle);
+    return 1;
+}
+
+//  Release an idle keep-alive connection. It has no fiber to resume, only a wait handler, so free it directly.
+PUBLIC void webFreeIdle(Web *web)
+{
+    WebHost *host;
+
+    host = web->host;
+    web->idle = 0;
+    host->idleConnections--;
+    webHook(web, WEB_HOOK_DISCONNECT);
+    webFree(web);
+    host->connections--;
 }
 
 /*
@@ -4800,13 +5480,8 @@ static int serveRequest(Web *web)
     web->started = rGetTicks();
 
     /*
-        The parse budget applies to every request on the connection, not only the first.
-        serveRequest is entered because the socket became readable, so the request is already
-        arriving and the header block should complete within parseTimeout whatever the request
-        count. Giving a keep-alive request the inactivity timeout instead meant a peer could hold
-        the fiber - and so one of the pool's connection slots - for minutes by sending a partial
-        request line on a connection it had already used once, which is cheaper for an attacker
-        than opening a new one.
+        Every request, including keep-alive ones, must complete its headers within parseTimeout. Otherwise a
+        partial request on a used connection could hold a fiber slot for minutes.
      */
     web->deadline = rGetTimeouts() ? web->started + web->host->parseTimeout : 0;
 
@@ -4847,7 +5522,7 @@ static int serveRequest(Web *web)
     return 0;
 }
 
-/* Check web.hosts against Host to prevent DNS rebinding. Entries match the whole value or hostname without port. */
+//  Check Host against web.hosts to prevent DNS rebinding. Entries match the whole value or hostname without port.
 static bool acceptHost(Web *web)
 {
     JsonNode *child;
@@ -4911,9 +5586,21 @@ static int handleRequest(Web *web)
         processOptions(web);
         return 0;
     }
-#if ME_WEB_UPLOAD
-    if (web->uploads && webProcessUpload(web) < 0) {
+    //  Before any upload is staged or body read: refuse a browser's cross-site state-changing request
+    if (!web->get && !web->head && !web->trace && !web->options && !(web->policy ? web->policy : route)->crossSite &&
+        !sameSiteRequest(web)) {
+        webError(web, -403, "Cross-site request refused");
         return 0;
+    }
+#if ME_WEB_UPLOAD
+    if (web->uploads) {
+        if (!route->upload) {
+            webError(web, -415, "Uploads are not accepted for this route");
+            return 0;
+        }
+        if (webProcessUpload(web) < 0) {
+            return 0;
+        }
     }
 #endif
     if (web->query && processQuery(web) < 0) {
@@ -4921,7 +5608,11 @@ static int handleRequest(Web *web)
         return 0;
     }
 #if ME_COM_WEBSOCK
-    if (scaselessmatch(web->upgrade, "websocket")) {
+    /*
+        Switch protocols only on a route that declares WebSocket endpoints; other routes answer as HTTP.
+        A 101 from a non-WebSocket handler turns an intermediary's connection into a blind tunnel.
+     */
+    if (web->route->webSockets && scaselessmatch(web->upgrade, "websocket")) {
         if (webUpgradeSocket(web) < 0) {
             return R_ERR_CANT_COMPLETE;
         }
@@ -4936,14 +5627,7 @@ static int handleRequest(Web *web)
         return R_ERR_BAD_REQUEST;
     }
 
-    /*
-        Request ready to run, allow any request modification or running a custom handler
-     */
-    webHook(web, WEB_HOOK_RUN);
-    if (web->error) {
-        // Return zero as a valid response has been generated
-        return 0;
-    }
+    //  Before the RUN hook, which may run a custom handler
     if (web->route->xsrf || (web->policy && web->policy->xsrf)) {
         if (web->get) {
             /*
@@ -4960,6 +5644,13 @@ static int handleRequest(Web *web)
                 return R_ERR_BAD_REQUEST;
             }
         }
+    }
+
+    //  Request ready to run, allow any request modification or running a custom handler
+    webHook(web, WEB_HOOK_RUN);
+    if (web->error) {
+        // Return zero as a valid response has been generated
+        return 0;
     }
 
     /*
@@ -4997,21 +5688,14 @@ static bool isValidated(Web *web)
 }
 
 /*
-    Select the signature that describes this request, by slicing the route prefix off the path and
-    turning the separators into property terms.
-
-    The key must come from the same string routing and dispatch use. It was sliced off web->url,
-    which parseUrl decodes but does not normalize, while every other stage uses the normalized
-    web->path. A ".." segment therefore keyed a different signature, or none - and a missing
-    signature fails open unless web.signatures.strict is set, which is not the default. Deriving it
-    here, from web->path before any trim rewrite, makes route->match a prefix of the string being
-    sliced by construction, so the offset is well defined for every spelling.
+    Select the signature for this request by slicing the route prefix off the path and turning separators into
+    property terms. Uses the normalized web->path, as routing does, so ".." cannot select a different signature.
  */
 static void setRequestSignature(Web *web, WebRoute *route)
 {
     char *key, *cp;
     size_t len;
-    int sid;
+    int fallback, sid;
 
     if (!web->host->signatures) {
         return;
@@ -5020,10 +5704,7 @@ static void setRequestSignature(Web *web, WebRoute *route)
     if (slen(web->path) < len) {
         return;
     }
-    /*
-        Skip separators so the key never starts with an empty term: an empty or leading-empty key
-        resolves to the root of the signature file rather than to no signature at all.
-     */
+    //  Skip separators: an empty leading term would resolve to the signature file root
     for (cp = &web->path[len]; *cp == '/'; cp++) {
     }
     if (*cp == '\0') {
@@ -5037,9 +5718,10 @@ static void setRequestSignature(Web *web, WebRoute *route)
         }
     }
     /*
-        Choose the longest endpoint prefix with a request/response block so trailing segments cannot bypass its
-        signature.
+        Choose the longest endpoint prefix with a request/response block so trailing segments cannot bypass it.
+        Otherwise fall back to the longest controller.method node so its role is still enforced.
      */
+    fallback = -1;
     for (;;) {
         sid = jsonGetId(web->host->signatures, 0, key);
         if (sid >= 0 && (jsonGetId(web->host->signatures, sid, "request") >= 0 ||
@@ -5050,16 +5732,19 @@ static void setRequestSignature(Web *web, WebRoute *route)
         if ((cp = srchr(key, '.')) == 0) {
             break;
         }
+        if (sid >= 0 && fallback < 0 && jsonGetNode(web->host->signatures, sid, 0)->type == JSON_OBJECT &&
+            !smatch(&cp[1], "_meta")) {
+            fallback = sid;
+        }
         *cp = '\0';
+    }
+    if (web->signature < 0) {
+        web->signature = fallback;
     }
     rFree(key);
 }
 
-/*
-    Test if a path matches an action prefix. The prefix must cover whole path segments, so
-    "/api/status" does not answer for "/api/statusX", and a prefix that already ends in "/" is a
-    boundary in itself.
- */
+//  Test if a path matches an action prefix on a whole path segment boundary
 static bool matchAction(cchar *path, cchar *match)
 {
     size_t len;
@@ -5081,11 +5766,7 @@ static int webActionHandler(Web *web)
     size_t bestLen, len;
     int next;
 
-    /*
-        Select the longest matching prefix. A first-match dispatch would let an action registered
-        at a short prefix answer for a longer, later registration - including one that carries a
-        stronger role - so the shorter registration must not shadow the longer one.
-     */
+    //  Longest matching prefix wins, so a short prefix cannot shadow a longer one with a stronger role
     best = 0;
     bestLen = 0;
     for (ITERATE_ITEMS(web->host->actions, action, next)) {
@@ -5110,10 +5791,7 @@ static int webActionHandler(Web *web)
             return 0;
         }
     }
-    /*
-        Ignore range requests for dynamic content
-        Action handlers generate dynamic content that cannot be ranged
-     */
+    //  Action handlers generate dynamic content that cannot be ranged
     webFreeRanges(web);
     //  Set Accept-Ranges: none for dynamic content
     webAddHeaderStaticString(web, "Accept-Ranges", "none");
@@ -5132,10 +5810,10 @@ static bool routeRequest(Web *web)
 {
     WebRoute *route, *target;
     char *path;
-    size_t trimLen;
+    size_t trimLen, lead;
 
     if ((route = matchRoute(web, web->path)) == 0) {
-        rInfo("web", "Cannot find route to serve request %s", web->path);
+        rTrace("web", "Cannot find route to serve request %.80s", web->path);
         webHook(web, WEB_HOOK_NOT_FOUND);
 
         if (!web->error) {
@@ -5151,12 +5829,7 @@ static bool routeRequest(Web *web)
     if (!authorizeRoute(web, route)) {
         return 0;
     }
-    /*
-        A redirect is a complete response, not a route attribute applied alongside handling. Return
-        zero so dispatch stops here: the handler would otherwise still run and putFile, deleteFile
-        and action functions would perform their side effects behind the 302. This matches how
-        redirectRequest terminates a host-level redirect.
-     */
+    //  A redirect is a complete response: stop dispatch so the handler's side effects do not run
     if (route->redirect) {
         webRedirect(web, 302, route->redirect);
         return 0;
@@ -5166,10 +5839,12 @@ static bool routeRequest(Web *web)
 
     if (route->trim && matchPath(web->host, web->path, route->trim, 0)) {
         trimLen = slen(route->trim);
-        path = sclone(&web->path[trimLen]);
+        //  The rewritten path stays absolute, so it is matched and joined like any request path
+        lead = web->path[trimLen] == '/' ? 0 : 1;
+        path = sjoin(lead ? "/" : "", &web->path[trimLen], NULL);
         //  The extension borrows storage from the path being replaced.
         if (web->ext) {
-            web->ext = web->ext >= web->path + trimLen ? path + (web->ext - (web->path + trimLen)) : 0;
+            web->ext = web->ext >= web->path + trimLen ? path + lead + (web->ext - (web->path + trimLen)) : 0;
         }
         rFree(web->path);
         web->path = path;
@@ -5199,7 +5874,7 @@ static bool routeRequest(Web *web)
     return 1;
 }
 
-/* Require rewritten destinations to authorize the request too; retain the matched route for dispatch and policy. */
+//  Require rewritten destinations to authorize the request too; retain the matched route for dispatch and policy
 PUBLIC bool webAuthorizePath(Web *web, cchar *path)
 {
     WebRoute *target;
@@ -5210,9 +5885,19 @@ PUBLIC bool webAuthorizePath(Web *web, cchar *path)
     return 1;
 }
 
-/*
-    Enforce the endpoint role or controller _meta.role; field filtering alone does not authorize access.
- */
+//  Test, without authenticating or writing a response, whether the request may reach the route a path matches
+PUBLIC bool webMayAccessPath(Web *web, cchar *path)
+{
+    WebRoute *target;
+
+    if ((target = matchRoute(web, path)) == 0 || target == web->route || !target->role ||
+        smatch(target->role, "public")) {
+        return 1;
+    }
+    return web->authenticated && web->user && webUserCan(web->user, target->role);
+}
+
+//  Enforce the endpoint role or controller _meta.role; field filtering alone does not authorize access
 static bool authorizeSignature(Web *web)
 {
     Json *signatures;
@@ -5243,13 +5928,8 @@ static bool authorizeSignature(Web *web)
 }
 
 /*
-    Compare a request path against a route pattern, folding case when the documents filesystem does.
-
-    Route selection is the only authorization gate in the server. A byte-exact compare against a
-    filesystem that resolves many spellings to one file decides authorization on a different string
-    from the one open() resolves, so an upper-case spelling of a protected prefix misses the route
-    that guards it and falls through to a later route carrying no role. webAllocHost probes the
-    documents filesystem once and sets host->foldCase from what it finds.
+    Compare a request path against a route pattern, folding case when the documents filesystem does,
+    so a different spelling of a protected prefix cannot miss its route.
  */
 static bool matchPath(WebHost *host, cchar *path, cchar *pattern, bool exact)
 {
@@ -5266,9 +5946,7 @@ static bool matchPath(WebHost *host, cchar *path, cchar *pattern, bool exact)
     return 1;
 }
 
-/*
-    Find the first route whose match pattern covers the path. Returns NULL if none.
- */
+//  Find the first route whose match pattern covers the path. Returns NULL if none.
 static WebRoute *matchRoute(Web *web, cchar *path)
 {
     WebRoute *route;
@@ -5292,7 +5970,7 @@ static bool authorizeRoute(Web *web, WebRoute *route)
     WebRoute *prior;
     bool rc;
 
-    if (!route->role || smatch(route->role, "public") || web->options) {
+    if (!route->role || smatch(route->role, "public") || isPreflight(web)) {
         return 1;
     }
     prior = web->route;
@@ -5300,11 +5978,7 @@ static bool authorizeRoute(Web *web, WebRoute *route)
     rc = 1;
     if (!authenticateRequest(web)) {
         logAuthFailure(web, web->status == 429 ? "too many failures" : "authentication failed");
-        /*
-            HTTP authentication has already written its challenge. Session authentication has
-            nothing to challenge with, so answer rather than leave the request hanging until the
-            connection times out.
-         */
+        //  HTTP auth has written its challenge. Session auth has none, so answer here.
         if (!web->error) {
             webError(web, 401, "Authentication required");
         }
@@ -5320,8 +5994,31 @@ static bool authorizeRoute(Web *web, WebRoute *route)
 }
 
 /*
-    Audit route refusals only when credentials or cookies were presented, so an ordinary first challenge is not logged.
+    Test if a request is not a browser cross-site request, using Fetch Metadata and Origin. Browsers attach
+    cookies, Basic/Digest credentials and client certs cross-site, and SameSite protects only cookies. A client
+    sending neither header is not a browser and is allowed. An Origin must be this host's own or listed in
+    web.cors.origins.
  */
+static bool sameSiteRequest(Web *web)
+{
+    cchar *site;
+
+    if ((site = webGetHeader(web, "sec-fetch-site")) != 0 && (smatch(site, "same-origin") || smatch(site, "none"))) {
+        return 1;
+    }
+    if (!web->origin || !*web->origin) {
+        return site == 0;
+    }
+    return webMatchOrigin(web, -1) || (web->host->corsOrigins >= 0 && webMatchOrigin(web, web->host->corsOrigins));
+}
+
+//  A CORS preflight carries no credentials, so it is the only OPTIONS request exempt from a route role
+static bool isPreflight(Web *web)
+{
+    return web->options && webGetHeader(web, "origin") && webGetHeader(web, "access-control-request-method");
+}
+
+//  Log route refusals only when credentials or cookies were presented, so a first challenge is not logged
 static void logAuthFailure(Web *web, cchar *reason)
 {
     bool presented;
@@ -5335,19 +6032,16 @@ static void logAuthFailure(Web *web, cchar *reason)
     }
 }
 
-/*
-    Never log credentials or client-supplied usernames.
- */
+//  Never log credentials or client-supplied usernames
 PUBLIC void webLogAuthFailure(Web *web, cchar *reason)
 {
     cchar *match;
     char  ip[64];
-    int   port;
 
     if (!web) {
         return;
     }
-    if (rGetSocketPeer(web->sock, ip, sizeof(ip), &port) < 0 || !*ip) {
+    if (!webGetClientAddress(web, ip, sizeof(ip))) {
         scopy(ip, sizeof(ip), "unknown");
     }
     match = web->route && web->route->match && *web->route->match ? web->route->match : "(catch-all)";
@@ -5432,18 +6126,18 @@ static bool matchFrom(Web *web, cchar *from)
     Formats: "etag1", "etag1", "etag2", or *
     Returns true if valid, false if malformed
  */
-static bool parseEtags(Web *web, cchar *value)
+static bool parseEtags(RList **list, cchar *value)
 {
     char *copy, *tok;
 
     //  Reuse existing list if preserved from keep-alive (already cleared), otherwise allocate
-    if (!web->etags) {
-        web->etags = rAllocList(0, R_TEMPORAL_VALUE);
+    if (!*list) {
+        *list = rAllocList(0, R_TEMPORAL_VALUE);
     }
 
     //  Check for wildcard
     if (smatch(value, "*")) {
-        rAddItem(web->etags, "*");
+        rAddItem(*list, "*");
         return 1;
     }
 
@@ -5455,19 +6149,19 @@ static bool parseEtags(Web *web, cchar *value)
 
         //  ETags must be quoted strings - strip quotes for faster comparison
         if (*tok == '"') {
-            rAddItem(web->etags, strim(tok, "\"", R_TRIM_BOTH));
+            rAddItem(*list, strim(tok, "\"", R_TRIM_BOTH));
         } else if (*tok == 'W' && tok[1] == '/' && tok[2] == '"') {
             //  Weak ETags: W/"etag" - strip W/ prefix and quotes
-            rAddItem(web->etags, strim(tok + 2, "\"", R_TRIM_BOTH));
+            rAddItem(*list, strim(tok + 2, "\"", R_TRIM_BOTH));
         } else {
             //  Malformed ETag - clear but keep list for reuse
-            rClearList(web->etags);
+            rClearList(*list);
             rFree(copy);
             return 0;
         }
     }
     rFree(copy);
-    return rGetListLength(web->etags) > 0;
+    return rGetListLength(*list) > 0;
 }
 
 /*
@@ -5551,12 +6245,7 @@ static bool parseRangeHeader(Web *web, char *header)
             }
             len = end - start;
         }
-        /*
-            Each range is served in full, so a header listing the same span hundreds of times
-            turns a small request into a response hundreds of times the file. RFC 9110 14.2 lets a
-            server ignore a Range header it chooses not to honour: past the cap the whole
-            document is served as a plain 200, which is bounded by the file size.
-         */
+        //  Past the cap, ignore Range and serve a plain 200 (RFC 9110 14.2) to bound amplification
         if (++count > WEB_MAX_RANGES) {
             rTrace("web", "Ignoring Range header with more than %d ranges", WEB_MAX_RANGES);
             webFreeRanges(web);
@@ -5583,27 +6272,28 @@ static bool parseRangeHeader(Web *web, char *header)
     Returns true if there's a match
     Handles wildcard (*) matching
  */
-PUBLIC bool webMatchEtag(Web *web, cchar *currentEtag)
+static bool matchEtags(RList *list, cchar *currentEtag)
 {
     char *etag;
-    int i, len;
+    int  i, len;
 
-    if (!web->etags || !currentEtag) {
+    if (!list || !currentEtag) {
         return 0;
     }
-    len = rGetListLength(web->etags);
+    len = rGetListLength(list);
     for (i = 0; i < len; i++) {
-        etag = rGetItem(web->etags, i);
-        //  Wildcard matches any ETag
-        if (smatch(etag, "*")) {
-            return 1;
-        }
-        //  Direct match (both strong and weak ETags)
-        if (smatch(etag, currentEtag)) {
+        etag = rGetItem(list, i);
+        //  Wildcard matches any ETag. Direct match covers both strong and weak ETags.
+        if (smatch(etag, "*") || smatch(etag, currentEtag)) {
             return 1;
         }
     }
     return 0;
+}
+
+PUBLIC bool webMatchEtag(Web *web, cchar *currentEtag)
+{
+    return matchEtags(web->etags, currentEtag);
 }
 
 /*
@@ -5612,16 +6302,40 @@ PUBLIC bool webMatchEtag(Web *web, cchar *currentEtag)
  */
 PUBLIC bool webMatchModified(Web *web, time_t mtime)
 {
-    //  If-Modified-Since: true if resource was modified after the given time
-    if (web->ifModified && web->since > 0) {
-        return mtime > web->since;
+    //  Each date header is evaluated as itself: when both are present, both must hold
+    if (web->ifUnmodified && web->unmodifiedSince > 0 && mtime > web->unmodifiedSince) {
+        return 0;
     }
-    //  If-Unmodified-Since: true if resource was not modified after the given time
-    if (web->ifUnmodified && web->unmodifiedSince > 0) {
-        return mtime <= web->unmodifiedSince;
+    if (web->ifModified && web->since > 0 && mtime <= web->since) {
+        return 0;
     }
-    //  No conditional headers present
     return 1;
+}
+
+/*
+    Evaluate the preconditions in the order of RFC 9110 13.2.2, each against its own header.
+    Returns 0 to proceed, 304 or 412.
+ */
+PUBLIC int webCheckPreconditions(Web *web, cchar *currentEtag, time_t mtime, bool exists)
+{
+    bool safe;
+
+    safe = web->get || web->head;
+    if (web->ifMatchPresent) {
+        if (!exists || !matchEtags(web->matchEtags, currentEtag)) {
+            return 412;
+        }
+    } else if (web->ifUnmodified && exists && mtime > web->unmodifiedSince) {
+        return 412;
+    }
+    if (web->ifNoneMatch) {
+        if (exists && matchEtags(web->etags, currentEtag)) {
+            return safe ? 304 : 412;
+        }
+    } else if (safe && web->ifModified && exists && mtime <= web->since) {
+        return 304;
+    }
+    return 0;
 }
 
 /*
@@ -5633,25 +6347,7 @@ PUBLIC bool webMatchModified(Web *web, time_t mtime)
  */
 PUBLIC bool webContentNotModified(Web *web, cchar *currentEtag, time_t mtime)
 {
-    //  Only applicable to GET and HEAD requests
-    if (!web->get && !web->head) {
-        return 0;
-    }
-    /*
-        If-None-Match has priority over If-Modified-Since
-        Per RFC 7232 section 3.2
-     */
-    if (web->ifNoneMatch && web->etags) {
-        //  If ETag matches, content not modified
-        return webMatchEtag(web, currentEtag);
-    }
-    //  Fall back to If-Modified-Since
-    if (web->ifModified && web->since > 0) {
-        //  If not modified since the given time, content not modified
-        return mtime <= web->since;
-    }
-    //  No conditional headers, assume modified
-    return 0;
+    return webCheckPreconditions(web, currentEtag, mtime, 1) == 304;
 }
 
 /*
@@ -5670,11 +6366,8 @@ static int parseHeaders(Web *web, size_t headerSize)
     end[-2] = '\0';
 
     /*
-        Reserve room for the block and its terminator together. rPutBlockToBuf skips its trailing
-        NUL when it fills the buffer exactly, and the deferred rAddNullToBuf would then grow the
-        buffer - reallocating and freeing the storage that web->method, web->url and web->protocol
-        point into, since the request line is tokenised in place below. Reserving here keeps those
-        pointers valid and keeps the block terminated for the string operations that follow.
+        Reserve room for the block and its terminator now. A later grow would reallocate the storage that
+        web->method, web->url and web->protocol point into.
      */
     if (rReserveBufSpace(web->rxHeaders, headerSize - 1) < 0) {
         return webNetError(web, "Cannot allocate request header buffer");
@@ -5711,14 +6404,9 @@ static int parseHeaders(Web *web, size_t headerSize)
 }
 
 /*
-    Parse the request line: method SP request-target SP HTTP-version. The line has already been
-    terminated at its CRLF.
-
-    RFC 9112 section 3 permits exactly one space at each delimiter and exactly three tokens. Runs of
-    spaces, tabs as delimiters, a trailing token or an unknown version are all shapes a front end may
-    resolve differently to this server, which is a request-smuggling differential, so each is refused
-    here rather than normalized. Validating the version also makes web->protocol one of two server
-    owned constants, so the response status line can never carry client supplied bytes.
+    Parse the request line: method SP request-target SP HTTP-version, already terminated at its CRLF.
+    Extra spaces, tabs, trailing tokens and unknown versions are refused rather than normalized (RFC 9112 3),
+    as a front end may resolve them differently (smuggling). web->protocol is always a server-owned constant.
  */
 static int parseRequestLine(Web *web, char *line)
 {
@@ -5739,9 +6427,7 @@ static int parseRequestLine(Web *web, char *line)
     if (smatch(protocol, "HTTP/1.1")) {
         web->protocol = "HTTP/1.1";
     } else if (smatch(protocol, "HTTP/1.0")) {
-        /*
-            Only support HTTP/1.0 without keep alive - all clients should be supporting HTTP/1.1
-         */
+        //  HTTP/1.0 is supported without keep alive
         web->protocol = "HTTP/1.0";
         web->http10 = 1;
         web->close = 1;
@@ -5756,11 +6442,7 @@ static int parseRequestLine(Web *web, char *line)
     return 0;
 }
 
-/*
-    Validate and record the request method. The route's method hash rejects unknown verbs, but the
-    method also reaches the Digest HA2 preimage and the trace log, so bound it to an RFC 9110 token
-    of sane length here.
- */
+//  Validate and record the request method as a bounded RFC 9110 token
 static int parseMethod(Web *web, cchar *method)
 {
     cchar *cp;
@@ -5819,7 +6501,7 @@ static int parseMethod(Web *web, cchar *method)
     return 0;
 }
 
-/* Parse Connection as comma-separated options with optional whitespace (RFC 9110 7.6.1). */
+//  Parse Connection as comma-separated options with optional whitespace (RFC 9110 7.6.1)
 static void parseConnection(Web *web, cchar *value)
 {
     cchar *cp, *start;
@@ -5854,7 +6536,7 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
     int64 eventId, length;
     bool hasAuth = 0, hasCL = 0, hasCT = 0, hasHost = 0, hasIfRange = 0, hasRange = 0, hasTE = 0;
 
-    if (headers && *headers) {
+    if (headers && headersSize > 0) {
         end = &headers[headersSize];
 
         for (cp = headers; cp < end; ) {
@@ -5888,10 +6570,7 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
             }
             *cp++ = '\0';
 
-            /*
-                Trim trailing whitespace before the replaced CR/LF terminators. Iterators skip the resulting NUL
-                run.
-             */
+            //  Trim trailing whitespace before the replaced CR/LF terminators. Iterators skip the NUL run.
             for (t = cp - 3; t >= value && isWhite(*t); t--) {
                 *t = '\0';
             }
@@ -5924,12 +6603,11 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
                 hasAuth = 1;
 #if ME_WEB_HTTP_AUTH
                 //  Parse Authorization header: "Basic xxx" or "Digest xxx"
-                char *authType = value;
+                //  Copy the scheme rather than terminating it in place: the header table must keep the whole value
                 char *sp = strchr(value, ' ');
                 if (sp) {
-                    *sp++ = '\0';
-                    web->authType = sclone(authType);
-                    web->authDetails = sclone(sp);
+                    web->authType = snclone(value, (size_t) (sp - value));
+                    web->authDetails = sclone(sp + 1);
                 }
 #endif
             } else
@@ -5938,16 +6616,14 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
                     web->contentDisposition = value;
 
                 } else if (scaselessmatch(key, "content-type")) {
-                    /*
-                        Reject repeats to avoid reinitializing upload state.
-                     */
+                    //  Reject repeats to avoid reinitializing upload state
                     if (hasCT) {
                         webError(web, -400, "Duplicate Content-Type header");
                         return 0;
                     }
                     hasCT = 1;
                     web->contentType = value;
-                    if (scontains(value, "multipart/form-data")) {
+                    if (matchMediaType(value, "multipart/form-data")) {
 #if ME_WEB_UPLOAD
                         if (webInitUpload(web) < 0) {
                             return 0;
@@ -5958,22 +6634,17 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
                         return 0;
 #endif
 
-                    } else if (smatch(value, "application/x-www-form-urlencoded")) {
+                    } else if (matchMediaType(value, "application/x-www-form-urlencoded")) {
                         web->formBody = 1;
 
-                    } else if (smatch(value, "application/json")) {
+                    } else if (matchMediaType(value, "application/json")) {
                         web->jsonBody = 1;
                     }
 
                 } else if (scaselessmatch(key, "connection")) {
                     parseConnection(web, value);
                 } else if (scaselessmatch(key, "content-length")) {
-                    /*
-                        RFC 9112 6.3: the value is 1*DIGIT and nothing else. A sign, a suffix, a
-                        comma list or a second differing Content-Length is a request a front-end
-                        may frame differently from us, which is a smuggling primitive, so each is
-                        refused. Repeated identical values are tolerated as the RFC permits.
-                     */
+                    //  RFC 9112 6.3: 1*DIGIT only, else a front end may frame it differently. Identical repeats ok.
                     if (sparseUint(value, 10, WEB_MAX_CONTENT_LENGTH, &t, &length) < 0 || *t != '\0') {
                         webError(web, -400, "Bad Content-Length");
                         return 0;
@@ -5997,7 +6668,7 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
 
             } else if (c == 'i') {
                 if (scaselessmatch(key, "if-match")) {
-                    if (!parseEtags(web, value)) {
+                    if (!parseEtags(&web->matchEtags, value)) {
                         webError(web, 400, "Invalid If-Match header");
                         return 0;
                     }
@@ -6010,17 +6681,14 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
                     }
 
                 } else if (scaselessmatch(key, "if-none-match")) {
-                    if (!parseEtags(web, value)) {
+                    if (!parseEtags(&web->etags, value)) {
                         webError(web, 400, "Invalid If-None-Match header");
                         return 0;
                     }
                     web->ifNoneMatch = 1;
 
                 } else if (scaselessmatch(key, "if-range")) {
-                    /*
-                        One If-Range only. A repeat overwrote web->ifMatch without freeing the
-                        previous clone, leaking on every repeat.
-                     */
+                    //  One If-Range only: a repeat would leak the previous clone
                     if (hasIfRange) {
                         webError(web, -400, "Duplicate If-Range header");
                         return 0;
@@ -6033,8 +6701,8 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
                         //  Weak ETag: strip W/ prefix and quotes
                         web->ifMatch = sclone(strim((char*) value + 2, "\"", R_TRIM_BOTH));
                     } else {
-                        //  Date format - parse it into web->since (will be used for conditional range)
-                        web->since = parseDateHeader(value);
+                        //  Date format. Kept apart from If-Modified-Since, which owns web->since.
+                        web->ifRangeSince = parseDateHeader(value);
                     }
                     web->ifRange = 1;
 
@@ -6063,11 +6731,7 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
                 web->origin = value;
 
             } else if (c == 'r' && scaselessmatch(key, "range")) {
-                /*
-                    One Range only. parseRangeHeader assigns the list head unconditionally, so a
-                    repeat orphaned the whole previous list - unrecoverable for the life of the
-                    process - and left the framing of two disagreeing headers ambiguous.
-                 */
+                //  One Range only: parseRangeHeader replaces the list head, so a repeat would orphan the list
                 if (hasRange) {
                     webError(web, -400, "Duplicate Range header");
                     return 0;
@@ -6087,17 +6751,9 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
                     return 0;
                 }
                 /*
-                    RFC 9112 6.1: Transfer-Encoding is a comma-separated list of codings, and
-                    "chunked" must be final and appear exactly once. A recipient that cannot
-                    decode the codings MUST respond 501 and MUST NOT treat the header as absent.
-
-                    Matching the whole value against "chunked" meant "gzip, chunked" and
-                    "chunked, chunked" were silently ignored - the body was then treated as
-                    zero-length while a front-end decoded it, which is a smuggling desync. It
-                    also left hasTE clear, so such a request slipped past the Content-Length
-                    conflict check below and the Content-Length was honoured instead.
-
-                    hasTE is therefore set on the presence of the header, not on the value.
+                    RFC 9112 6.1: "chunked" must be final and appear once; unsupported codings get 501 and are never
+                    treated as absent, which would desync framing with a front end.
+                    hasTE is set on the header's presence, not its value, for the Content-Length conflict check.
                  */
                 hasTE = 1;
                 if (scaselessmatch(strim(value, " \t", R_TRIM_BOTH), "chunked")) {
@@ -6131,17 +6787,11 @@ PUBLIC bool webParseHeadersBlock(Web *web, char *headers, size_t headersSize, bo
         webError(web, -400, "Transfer-Encoding is not supported with HTTP/1.0");
         return 0;
     }
-    /*
-        Switch protocols only when Connection lists upgrade and the request keeps the connection open (RFC 9110
-        7.8).
-     */
+    //  Switch protocols only when Connection lists upgrade and the connection stays open (RFC 9110 7.8)
     if (!upload && web->upgrade && (!web->connUpgrade || web->close)) {
         web->upgrade = 0;
     }
-    /*
-        Refuse unframed multipart bodies: without Content-Length or Transfer-Encoding the request has no body (RFC
-        9112 6.3). Part headers are exempt.
-     */
+    //  Refuse unframed multipart bodies: without CL or TE there is no body (RFC 9112 6.3). Part headers are exempt.
     if (!upload && web->uploads && !web->chunked && web->rxLen < 0) {
         webError(web, -411, "Multipart upload requires Content-Length or Transfer-Encoding");
         return 0;
@@ -6220,15 +6870,11 @@ PUBLIC int webReadBody(Web *web)
 
     route = web->route;
     /*
-        bodyRead rather than a test of the framing state. web->chunked is a state-machine position,
-        not a boolean, and its terminal value WEB_CHUNK_EOF is still truthy, so "no body remains"
-        was false for a fully-read chunked request. A second call then re-parsed the same body and
-        orphaned the first parse. Any caller after the body has been read - a directory redirect,
-        a route redirect, a handler - is now a no-op whatever the framing.
+        Buffer and validate bodies described by signatures; otherwise stream PUT and stream-route bodies.
+        Test bodyRead, not web->chunked: its terminal state WEB_CHUNK_EOF is truthy.
      */
-    /* Buffer and validate PUT bodies described by signatures; otherwise stream them to the handler. */
-    if (web->bodyRead || (route && route->stream) || web->webSocket ||
-        (web->put && !(web->signature >= 0 && isValidated(web))) ||
+    if (web->bodyRead || web->webSocket ||
+        (((route && route->stream) || web->put) && !(web->signature >= 0 && isValidated(web))) ||
         (web->rxRemaining <= 0 && !web->chunked)) {
         // Delay reading request body
         return 0;
@@ -6237,16 +6883,8 @@ PUBLIC int webReadBody(Web *web)
         web->body = rAllocBuf(ME_BUFSIZE);
     }
     /*
-        Bound the whole read, not each wait within it. webConsumeBody calls webUpdateDeadline for
-        every byte taken from the buffer, which resets the deadline to the inactivity window and,
-        byte by byte, out to the full request timeout - so a peer sending one byte at a time held
-        this fiber, and therefore one of the fiber pool's connection slots, for minutes while
-        sending almost nothing. receiveTimeout is measured from the start of the request and is not
-        refreshed, so the body either arrives inside the budget or the request fails.
-
-        Only this path is bounded, and only up to web.limits.body: the guard above has already
-        returned for streamed routes, WebSockets and PUT, which read at the peer's pace by design
-        and where a large upload over a slow link is legitimate traffic of the same shape.
+        Bound the whole read by receiveTimeout from the request start, not each wait, so a trickling peer
+        cannot hold the fiber. Streamed routes, WebSockets and PUT returned above and read at the peer's pace.
      */
     receiveBy = rGetTimeouts() ? web->started + web->host->receiveTimeout : 0;
 
@@ -6313,18 +6951,51 @@ static int processQuery(Web *web)
     return webParseQuery(web);
 }
 
+/*
+    Match the media type of a Content-Type value. RFC 9110 8.3.1: the type and subtype are case-insensitive
+    and may be followed by parameters, so "Application/JSON; charset=utf-8" is application/json.
+ */
+static bool matchMediaType(cchar *value, cchar *type)
+{
+    size_t len;
+    char   c;
+
+    while (*value == ' ' || *value == '\t') {
+        value++;
+    }
+    len = slen(type);
+    if (sncaselesscmp(value, type, len) != 0) {
+        return 0;
+    }
+    c = value[len];
+    return c == '\0' || c == ';' || c == ' ' || c == '\t';
+}
+
 static void processOptions(Web *web)
 {
-    RList *list;
-    RName *np;
+    WebRoute *route;
+    RHash    *methods;
+    RList    *list;
+    RName    *np;
+    cchar    *requested;
 
+    route = web->route;
+    //  An unauthenticated preflight of a protected route learns only the host method set
+    methods = route->role && !smatch(route->role, "public") && !web->authenticated ? web->host->methods :
+              route->methods;
     list = rAllocList(0, 0);
-    for (ITERATE_NAMES(web->route->methods, np)) {
+    for (ITERATE_NAMES(methods, np)) {
         rAddItem(list, np->name);
     }
     rSortList(list, NULL, NULL);
     webAddHeaderDynamicString(web, "Access-Control-Allow-Methods", rListToString(list, ","));
     rFreeList(list);
+    //  A preflight from an origin listed in web.cors.origins may send the request headers it asked for
+    if (web->host->corsOrigins >= 0 && web->origin && *web->origin &&
+        webMatchOrigin(web, web->host->corsOrigins) &&
+        (requested = webGetHeader(web, "access-control-request-headers")) != 0) {
+        webAddHeaderStaticString(web, "Access-Control-Allow-Headers", requested);
+    }
     webWriteResponseString(web, 200, NULL);
 }
 
@@ -6362,7 +7033,7 @@ PUBLIC void webUpdateDeadline(Web *web)
  */
 PUBLIC void webBuffer(Web *web, size_t size)
 {
-    /* Stop buffering once headers fix framing; buffering can no longer compute Content-Length. */
+    //  Stop buffering once headers are written: Content-Length can no longer be computed
     if (web->wroteHeaders) {
         return;
     }
@@ -6380,20 +7051,17 @@ PUBLIC void webBuffer(Web *web, size_t size)
     web->buffering = 1;
 }
 
-/*
-    Determine if this response may be stored and reused by a cache at all.
-    Cacheability is a property of the response, not only of the route: an error, an authentication
-    challenge, a credentialed body or a response minting a session cookie must never be stored,
-    however the route is configured. A cached 401 locks the legitimate user out for the route's
-    maxAge, and a cached authenticated 200 is served to the next anonymous client.
- */
-/* Authenticated, session-bound and token-bearing responses must not enter shared caches. */
+//  Authenticated, session-bound and token-bearing responses must not enter shared caches
 static bool credentialedResponse(Web *web)
 {
     return web->authenticated || web->session || rLookupName(web->txHeaders, "Set-Cookie") ||
            rLookupName(web->txHeaders, WEB_XSRF_HEADER);
 }
 
+/*
+    Determine if this response may be stored by a cache at all. Errors, challenges and credentialed responses
+    are never cacheable, however the route is configured.
+ */
 static bool cacheableResponse(Web *web)
 {
     if (!(web->status == 200 || web->status == 203 || web->status == 204 ||
@@ -6444,17 +7112,21 @@ PUBLIC void webSetCacheControlHeaders(Web *web)
 {
     WebRoute *route;
     RBuf *buf;
+    cchar *cc;
     time_t expires;
     bool hasNoCache, hasNoStore, hasPrivate;
 
     route = web->route;
     if (!route || !shouldCacheControl(web, route)) {
         /*
-            Without route policy, explicitly forbid caching errors, challenges and credential/session-bound
-            responses.
+            Errors, challenges and credential/session-bound responses are never shared-cacheable. A policy
+            from web.headers or the handler is kept only if it already forbids shared storage.
          */
-        if ((web->status >= 400 || credentialedResponse(web)) && !rLookupName(web->txHeaders, "Cache-Control")) {
-            webAddHeaderStaticString(web, "Cache-Control", "no-store");
+        if (web->status >= 400 || credentialedResponse(web)) {
+            cc = rLookupName(web->txHeaders, "Cache-Control");
+            if (!cc || (!scontains(cc, "no-store") && !scontains(cc, "private"))) {
+                rAddName(web->txHeaders, "Cache-Control", "no-store", R_STATIC_VALUE);
+            }
         }
         return;
     }
@@ -6535,16 +7207,15 @@ static int decodeChunks(Web *web);
 static ssize fillBuffer(Web *web, size_t toRead);
 static char *findCrlf(char *buf, size_t len, bool *bad);
 static char *findPatternFrom(RBuf *buf, cchar *pattern, size_t patLen, size_t fromOffset, size_t len);
+static bool isBodyless(Web *web);
 static bool isprintable(cchar *s, size_t len);
 static bool isTrailerField(cchar *line, size_t len);
 static ssize readSocketBlock(Web *web, size_t desiredSize);
+static void traceMessage(cchar *msg);
 static void sendRedirect(Web *web, int status, cchar *location);
 static int writeChunkDivider(Web *web, size_t bufsize);
 
-/*
-    Bound on a chunk-size line, including any chunk extension. Legal lines are a few hex digits;
-    a line this long is not a size, it is an attempt to pin the buffer.
- */
+//  Maximum chunk-size line length, including any chunk extension. Longer lines only serve to pin the buffer.
 #define WEB_CHUNK_LINE 128
 
 /************************************* Code ***********************************/
@@ -6585,11 +7256,7 @@ static ssize readSocket(Web *web, size_t toRead, Ticks deadline)
 
     bp = web->rx;
     if ((nbytes = rReadSocket(web->sock, bp->end, toRead, deadline)) < 0) {
-        /*
-            Distinguish "you were too slow" from "the connection broke". Both arrive here as a
-            negative read, and funnelling them together is why every timeout closed silently and
-            was indistinguishable at the client from a crash or a network failure.
-         */
+        //  Distinguish a timeout from a broken connection so the timeout can be answered with 408
         if (deadline && rGetTicks() >= deadline) {
             web->timedOut = 1;
         }
@@ -6601,11 +7268,8 @@ static ssize readSocket(Web *web, size_t toRead, Ticks deadline)
 }
 
 /*
-    Request body bytes ready at the front of the rx buffer. For a chunked body this is the decoded
-    region: the raw bytes behind it still carry their framing and are not body data yet. For a body
-    of known length it is bounded by the bytes remaining, so a pipelined request buffered behind the
-    body is never handed out as body data. Before the headers are parsed nothing is known and the
-    whole buffer is available.
+    Request body bytes ready at the front of the rx buffer. For a chunked body this is the decoded region.
+    Otherwise it is bounded by the bytes remaining so a pipelined request is never returned as body data.
  */
 PUBLIC size_t webBufferedBody(Web *web)
 {
@@ -6616,9 +7280,8 @@ PUBLIC size_t webBufferedBody(Web *web)
 }
 
 /*
-    Body bytes ready at the front of the rx buffer, after decoding any raw chunked data that
-    arrived with the headers or behind the region already decoded. Negative on a framing error,
-    after the error response has been issued.
+    Body bytes ready at the front of the rx buffer, after decoding any pending chunked data.
+    Negative on a framing error, after the error response has been issued.
  */
 static ssize bodyAvailable(Web *web)
 {
@@ -6629,7 +7292,7 @@ static ssize bodyAvailable(Web *web)
 }
 
 /*
-    Consume body bytes from the front of the rx buffer after they have been used.
+    Consume body bytes from the front of the rx buffer
  */
 PUBLIC void webConsumeBody(Web *web, size_t nbytes)
 {
@@ -6673,9 +7336,7 @@ static char *findCrlf(char *buf, size_t len, bool *bad)
     return 0;
 }
 
-/*
-    Require token-name, colon, and no NUL in trailers (RFC 9112 7.1.2).
- */
+//  Require token-name, colon, and no NUL in trailers (RFC 9112 7.1.2)
 static bool isTrailerField(cchar *line, size_t len)
 {
     cchar *cp, *end;
@@ -6693,14 +7354,13 @@ static bool isTrailerField(cchar *line, size_t len)
 }
 
 /*
-    Decode chunks in place after the decoded region, resuming incomplete framing on later reads. Require bounded
-    hexadecimal sizes and valid extensions/trailers (RFC 9112 7.1). Leave pipelined bytes untouched. Return 0, or
-    negative after an error response.
+    Decode chunks in place after the decoded region, resuming incomplete framing on later reads (RFC 9112 7.1).
+    Leave pipelined bytes untouched. Return 0, or negative after an error response.
  */
 static int decodeChunks(Web *web)
 {
     RBuf   *bp;
-    char   *raw, *eol, *ep;
+    char   *raw, *dst, *eol, *ep;
     int64  value, maxChunk;
     size_t rawLen, lineLen, limit;
     ssize  nbytes;
@@ -6709,14 +7369,21 @@ static int decodeChunks(Web *web)
 
     bp = web->rx;
     maxChunk = (web->uploads || web->put) ? web->host->maxUpload : web->host->maxBody;
+    //  Single pass: dst is the next decoded byte and raw the next byte to parse. Compact once at the end.
+    dst = raw = &bp->start[web->rxDecoded];
+    rc = 0;
     while (web->chunked != WEB_CHUNK_EOF) {
-        raw = &bp->start[web->rxDecoded];
         rawLen = (size_t) (bp->end - raw);
         if (rawLen == 0) {
             break;
         }
         if (web->chunked == WEB_CHUNK_DATA) {
             nbytes = (ssize) min(rawLen, (size_t) web->chunkRemaining);
+            if (dst != raw) {
+                memmove(dst, raw, (size_t) nbytes);
+            }
+            dst += nbytes;
+            raw += nbytes;
             web->rxDecoded += nbytes;
             web->chunkRemaining -= nbytes;
             if (web->chunkRemaining == 0) {
@@ -6724,16 +7391,12 @@ static int decodeChunks(Web *web)
             }
             continue;
         }
-        /*
-            The remaining states each expect a CRLF-terminated line. A chunk-size line is short by
-            nature, so bound it tightly; a trailer section is bounded like the headers.
-         */
+        //  Remaining states expect a CRLF-terminated line. Trailers are bounded like headers.
         limit = (web->chunked == WEB_CHUNK_TRAILER) ? (size_t) web->host->maxHeader : WEB_CHUNK_LINE;
         if ((eol = findCrlf(raw, min(rawLen, limit), &bad)) == 0) {
             if (bad || rawLen >= limit) {
-                return webError(web, -400, "Bad chunk specification");
+                rc = webError(web, -400, "Bad chunk specification");
             }
-            //  Need more data
             break;
         }
         lineLen = (size_t) (eol - raw) + 2;
@@ -6741,14 +7404,16 @@ static int decodeChunks(Web *web)
         //  Framing and trailers are read and buffered like the body, so they share its limit
         web->rxFraming += (ssize) lineLen;
         if (web->rxFraming > maxChunk) {
-            return webError(web, -413, "Chunk framing exceeds the body limit");
+            rc = webError(web, -413, "Chunk framing exceeds the body limit");
+            break;
         }
         if (web->chunked == WEB_CHUNK_START) {
             *eol = '\0';
             rc = sparseUint(raw, 16, maxChunk, &ep, &value);
             *eol = '\r';
             if (rc < 0 || (ep != eol && *ep != ';')) {
-                return webError(web, -400, "Bad chunk specification");
+                rc = webError(web, -400, "Bad chunk specification");
+                break;
             }
             if (value == 0) {
                 web->chunked = WEB_CHUNK_TRAILER;
@@ -6759,45 +7424,35 @@ static int decodeChunks(Web *web)
 
         } else if (web->chunked == WEB_CHUNK_END) {
             if (lineLen != 2) {
-                return webError(web, -400, "Bad chunk data");
+                rc = webError(web, -400, "Bad chunk data");
+                break;
             }
             web->chunked = WEB_CHUNK_START;
 
         } else if (lineLen != 2 && !isTrailerField(raw, lineLen - 2)) {
-            return webError(web, -400, "Bad chunk trailer");
+            rc = webError(web, -400, "Bad chunk trailer");
+            break;
 
         } else if (lineLen == 2) {
-            /*
-                Empty line ends the trailer section and the body. The body is not finished with
-                until the decoded data has been consumed as well, so rxRemaining stays set while
-                any is pending and webConsumeBody clears it.
-             */
+            //  End of body. rxRemaining stays set until webConsumeBody consumes any pending decoded data.
             web->chunked = WEB_CHUNK_EOF;
             if (web->rxDecoded == 0) {
                 web->rxRemaining = 0;
             }
         }
-        //  Close the data up over the framing line
-        memmove(raw, &raw[lineLen], rawLen - lineLen);
-        rAdjustBufEnd(bp, -(ssize) lineLen);
+        raw += lineLen;
     }
-    return 0;
+    //  Move the undecoded bytes, including any pipelined request, down over the removed framing
+    if (dst != raw) {
+        memmove(dst, raw, (size_t) (bp->end - raw));
+        rAdjustBufEnd(bp, -(ssize) (raw - dst));
+    }
+    return rc < 0 ? rc : 0;
 }
 
 /*
-    Answer a request that ran out of time before any response was written.
-
-    RFC 9110 section 15.5.9: a server that times out waiting for a request should send 408 and
-    close. Without it the client sees a bare TCP close, indistinguishable from a crash or a dropped
-    link, so a retry loop that would back off on a 408 retries immediately against a server already
-    under timeout pressure, and an operator debugging dropped requests has no signal at either end.
-
-    This must run before webNetError, which closes the socket: once it is closed there is nothing
-    left to answer on, and that is why every timeout path was silent.
-
-    Two cases stay silent, deliberately. Once response headers are on the wire a status cannot be
-    prepended. And an idle keep-alive connection with no request in flight never reaches here - it
-    times out in the wait handler, which RFC 9112 section 9.5 allows to close without a response.
+    Send 408 for a request that timed out before any response was written (RFC 9110 15.5.9).
+    Must run before webNetError closes the socket. Silent once headers are written.
  */
 static void timeoutResponse(Web *web)
 {
@@ -6809,9 +7464,8 @@ static void timeoutResponse(Web *web)
 }
 
 /*
-    Read from the socket into the rx buffer. Reads up to toRead bytes, growing the buffer as
-    required, and decodes any chunk framing on what arrived. Returns the number of bytes read from
-    the socket or negative on error, after issuing the error response.
+    Read up to toRead bytes into the rx buffer and decode any chunk framing.
+    Returns the bytes read or negative on error, after issuing the error response.
  */
 static ssize fillBuffer(Web *web, size_t toRead)
 {
@@ -6916,11 +7570,7 @@ PUBLIC ssize webReadUntil(Web *web, cchar *until, char *buf, size_t limit)
         return R_ERR_CANT_FIND;
     }
     if (buf && nbytes > 0) {
-        /*
-            Refuse rather than truncate. Copying min(nbytes, limit) while returning nbytes left the
-            tail of an over-long line in the buffer, where the caller then consumed it as data -
-            the buffer and the returned length disagreed, which is a desync waiting for a caller.
-         */
+        //  Refuse rather than truncate so the buffer and the returned length cannot disagree
         if ((size_t) nbytes > limit) {
             return R_ERR_WONT_FIT;
         }
@@ -6933,10 +7583,7 @@ PUBLIC ssize webReadUntil(Web *web, cchar *until, char *buf, size_t limit)
 
 /*
     Read until the specified pattern is seen or until the size limit.
-    Reading the headers may also read all the body data and (WARNING) any pipelined request
-    following. Only the request body region of the buffer is scanned: a chunked body is decoded
-    as it arrives and a body of known length is never scanned past its end, so the pattern is
-    matched against body bytes alone.
+    Only body bytes are scanned: never past a known-length body or into a pipelined request.
     Return the total number of buffered bytes up to and including the requested pattern.
     Return zero if the pattern is not found before the limit, negative if the body ends before
     the pattern is seen or on a read error.
@@ -7024,11 +7671,24 @@ static char *findPatternFrom(RBuf *buf, cchar *pattern, size_t patLen, size_t fr
 PUBLIC int webConsumeInput(Web *web)
 {
     char  buf[ME_BUFSIZE];
-    ssize nbytes;
+    ssize nbytes, total, limit;
+    Ticks receiveBy;
 
+    //  Bound the drain by the body limit: a chunked body declares no length
+    limit = (web->uploads || web->put) ? web->host->maxUpload : web->host->maxBody;
+    total = 0;
+    //  Bound the whole drain by the receive timeout, as for a buffered body, not by the longer request timeout
+    receiveBy = rGetTimeouts() ? rGetTicks() + web->host->receiveTimeout : 0;
     do {
+        if (receiveBy) {
+            web->deadline = min(web->deadline, receiveBy);
+        }
         if ((nbytes = webRead(web, buf, sizeof(buf))) < 0) {
             return R_ERR_CANT_READ;
+        }
+        total += nbytes;
+        if (total > limit) {
+            return R_ERR_WONT_FIT;
         }
     } while (nbytes > 0);
     return 0;
@@ -7086,11 +7746,7 @@ PUBLIC ssize webWriteHeaders(Web *web)
     if (!((100 <= status && status <= 199) || status == 204 || status == 304)) {
         //  Server must not emit a content length header for 1XX, 204 and 304 status
         if (web->txLen < 0) {
-            /*
-                HTTP/1.0 has no chunked transfer coding, so a 1.0 client parses the chunk-size lines
-                as body content. Frame by connection close instead - web->close is already set for
-                1.0 in parseRequestLine.
-             */
+            //  HTTP/1.0 has no chunked coding: frame by connection close (web->close is already set)
             if (!web->http10) {
                 web->chunkedTx = 1;
                 webAddHeaderStaticString(web, "Transfer-Encoding", "chunked");
@@ -7104,7 +7760,8 @@ PUBLIC ssize webWriteHeaders(Web *web)
         webAddHeaderStaticString(web, "Location", web->redirect);
     }
     if (!rLookupName(web->txHeaders, "Content-Type")) {
-        if (!web->mime && web->ext) {
+        //  Only the file handler may derive the type from the extension: elsewhere it is client chosen
+        if (!web->mime && web->ext && web->route && smatch(web->route->handler, "file")) {
             web->mime = rLookupName(host->mimeTypes, web->ext);
         }
         if (!web->mime && web->txLen != 0) {
@@ -7118,18 +7775,18 @@ PUBLIC ssize webWriteHeaders(Web *web)
     //  Set client-side cache control headers based on route configuration
     webSetCacheControlHeaders(web);
 
-#if ME_DEBUG && KEEP
-    /*
-        If testing CORS, allow origin header to use the request origin
-     */
-    if (smatch(rLookupName(web->txHeaders, "Access-Control-Allow-Origin"), "dynamic") == 0) {
-        webAddAccessControlHeader(web);
+    if (host->corsOrigins >= 0) {
+        //  Access-Control-Allow-Origin depends on Origin, so a cache must key on it, with or without one
+        webAddVary(web, "Origin");
+        //  Apply web.cors.origins unless the handler has already answered the CORS question itself
+        if (web->origin && *web->origin && !rLookupName(web->txHeaders, "Access-Control-Allow-Origin")) {
+            webAddAccessControlHeader(web);
+        }
     }
-#endif
     /*
         Emit HTTP response line
      */
-    //  Always a server owned constant. Never echo the token the client sent.
+    //  Never echo the client's protocol token
     protocol = web->http10 ? "HTTP/1.0" : "HTTP/1.1";
 
     buf = rAllocBuf(1024);
@@ -7160,13 +7817,13 @@ PUBLIC ssize webWriteHeaders(Web *web)
     if (!web->chunkedTx || web->head) {
         /*
             Delay adding if using transfer encoding. This optimization eliminates a write per chunk.
-            A HEAD response writes no chunk framing at all, so its terminator has to be emitted here
-            or the header block runs straight into the next response on the connection.
+            A HEAD response writes no chunk framing, so its terminator is emitted here.
          */
         rPutStringToBuf(buf, "\r\n");
     }
     if ((nbytes = webWrite(web, rGetBufStart(buf), rGetBufLength(buf))) < 0) {
         rFreeBuf(buf);
+        web->writingHeaders = 0;
         return R_ERR_CANT_WRITE;
     }
     rFreeBuf(buf);
@@ -7180,15 +7837,7 @@ PUBLIC ssize webWriteHeaders(Web *web)
  */
 PUBLIC void webAddStandardHeaders(Web *web)
 {
-    /*
-        Baseline response headers, emitted unless the configuration names them.
-
-        These are in code rather than in the shipped web.json5 on purpose: an integrator who writes
-        their own configuration from scratch - which is the normal case, since the templates are a
-        starting point - would otherwise silently lose them. Configuration becomes a way to
-        override a secure default rather than the only thing that supplies one, which is the right
-        direction for a default to travel.
-     */
+    //  Baseline headers, emitted unless configured. Kept in code so a custom web.json5 cannot lose them.
     static cchar *baseline[][2] = {
         { "X-Content-Type-Options", "nosniff" },
         { "X-Frame-Options",        "SAMEORIGIN" },
@@ -7311,10 +7960,12 @@ PUBLIC void webAddAccessControlHeader(Web *web)
     if (web->origin && *web->origin && webMatchOrigin(web, web->host->corsOrigins)) {
         webAddHeaderStaticString(web, "Access-Control-Allow-Origin", web->origin);
     } else {
-        hostname = webGetHostName(web);
-        schema = web->sock->tls ? "https" : "http";
-        webAddHeader(web, "Access-Control-Allow-Origin", "%s://%s", schema, hostname);
-        rFree(hostname);
+        //  Without a host name, omitting the header denies the cross-origin read just the same
+        if ((hostname = webGetHostName(web)) != 0) {
+            schema = web->sock->tls ? "https" : "http";
+            webAddHeader(web, "Access-Control-Allow-Origin", "%s://%s", schema, hostname);
+            rFree(hostname);
+        }
     }
 }
 
@@ -7337,18 +7988,14 @@ PUBLIC ssize webWrite(Web *web, cvoid *buf, size_t bufsize)
     } else if (bufsize == 0 || bufsize >= MAXINT) {
         bufsize = slen(buf);
     }
-    /*
-        Check the response flag; the buffer persists across keep-alive requests.
-     */
+    //  Check the response flag: the buffer persists across keep-alive requests
     buffered = 0;
     if (web->buffering && !web->writingHeaders) {
         if (buf) {
             rPutBlockToBuf(web->buffer, buf, bufsize);
             return (ssize) bufsize;
         }
-        /*
-            Flush buffered data before finalization so chunked responses still emit their terminating chunk.
-         */
+        //  Flush buffered data before finalization so chunked responses still emit their terminating chunk
         web->buffering = 0;
         if (!web->wroteHeaders) {
             webSetContentLength(web, rGetBufLength(web->buffer));
@@ -7363,8 +8010,8 @@ PUBLIC ssize webWrite(Web *web, cvoid *buf, size_t bufsize)
         //  Already closed
         return R_ERR_CANT_WRITE;
     }
-    if (web->head && !web->writingHeaders && bufsize > 0) {
-        // Non-finalizing head requests remit no body
+    if (isBodyless(web) && !web->writingHeaders && bufsize > 0) {
+        //  HEAD, 1xx, 204 and 304 responses end at the header block: a body would be read as the next response
         webUpdateDeadline(web);
         return 0;
     }
@@ -7374,7 +8021,8 @@ PUBLIC ssize webWrite(Web *web, cvoid *buf, size_t bufsize)
     }
     if (bufsize > 0) {
         if ((written = rWriteSocket(web->sock, buf, bufsize, web->deadline)) < 0) {
-            return R_ERR_CANT_WRITE;
+            //  Part of the response may be on the wire, so the connection cannot carry another response
+            return rIsSocketClosed(web->sock) ? R_ERR_CANT_WRITE : webNetError(web, "Cannot write to socket");
         }
         if (web->wroteHeaders && web->host->flags & WEB_SHOW_RESP_BODY) {
             if (isprintable(buf, (size_t) written)) {
@@ -7437,12 +8085,20 @@ PUBLIC ssize webWriteJson(Web *web, const Json *json)
     char  *str;
     ssize rc;
 
-    if ((str = jsonToString(json, 0, NULL, JSON_JSON)) != 0) {
-        rc = webWrite(web, str, 0);
-        rFree(str);
-        return rc;
+    if (!json) {
+        return 0;
     }
-    return 0;
+    if ((str = jsonToString(json, 0, NULL, JSON_JSON)) == 0) {
+        //  Too deep to serialize: answer with an error rather than an empty success
+        webError(web, 500, "Cannot serialize response");
+        return R_ERR_WONT_FIT;
+    }
+    if (!web->wroteHeaders && !rLookupName(web->txHeaders, "Content-Type")) {
+        webAddHeaderStaticString(web, "Content-Type", "application/json");
+    }
+    rc = webWrite(web, str, 0);
+    rFree(str);
+    return rc;
 }
 
 /*
@@ -7456,10 +8112,8 @@ static int writeChunkDivider(Web *web, size_t size)
         return 0;
     }
     /*
-        RFC 9112 section 6.3(1): a response to HEAD is terminated by the first empty line after the
-        header fields, whatever framing the headers declare. The body suppression in webWrite is
-        keyed on a non-empty buffer, so the finalizing write - which carries no data - would
-        otherwise emit the terminating chunk here and desynchronize the connection.
+        A HEAD response ends at the header block (RFC 9112 6.3), so it never emits a terminating chunk.
+        The finalizing write carries no data, so webWrite's body suppression does not catch it.
      */
     if (web->head) {
         return 0;
@@ -7473,6 +8127,12 @@ static int writeChunkDivider(Web *web, size_t size)
         return webNetError(web, "Cannot write to socket");
     }
     return 0;
+}
+
+//  HEAD, 1xx, 204 and 304 responses never carry content (RFC 9110 6.4.1)
+static bool isBodyless(Web *web)
+{
+    return web->head || (web->status >= 100 && web->status < 200) || web->status == 204 || web->status == 304;
 }
 
 /*
@@ -7493,7 +8153,11 @@ PUBLIC ssize webWriteResponseString(Web *web, int status, cchar *msg)
     ssize rc;
 
     if (web->wroteHeaders) {
-        return 0;
+        if (web->finalized) {
+            return 0;
+        }
+        //  Too late to answer: abort the committed response so it cannot read as complete
+        return webNetError(web, "Response after headers were written: %s", msg ? msg : "");
     }
     if (!msg) {
         msg = "";
@@ -7522,18 +8186,19 @@ PUBLIC ssize webWriteResponseString(Web *web, int status, cchar *msg)
     }
     web->txLen = (ssize) slen(msg);
 
-    webAddHeaderStaticString(web, "Content-Type", "text/plain");
+    //  Replace any type the handler set for the body this response supersedes
+    rAddName(web->txHeaders, "Content-Type", "text/plain", R_STATIC_VALUE);
 
     if (webWriteHeaders(web) < 0) {
         rc = R_ERR_CANT_WRITE;
     } else {
-        if (web->status != 204 && !web->head && web->txLen > 0) {
+        if (!isBodyless(web) && web->txLen > 0) {
             (void) webWrite(web, msg, (size_t) web->txLen);
         }
         rc = webFinalize(web);
     }
     if (status != 200 && status != 201 && status != 204 && status != 301 && status != 302 && status != 401) {
-        rTrace("web", "%s", msg);
+        traceMessage(msg);
     }
     return rc;
 }
@@ -7547,9 +8212,6 @@ PUBLIC ssize webWriteResponse(Web *web, int status, cchar *fmt, ...)
     ssize   rc;
     char    *msg;
 
-    if (web->wroteHeaders) {
-        return 0;
-    }
     if (!fmt) {
         fmt = "";
     }
@@ -7627,29 +8289,31 @@ PUBLIC void webSetContentLength(Web *web, size_t len)
  */
 PUBLIC char *webGetHostName(Web *web)
 {
-    char *cp, *hostname, ipbuf[40];
+    char *cp, *hostname, ipbuf[256];
     int  port;
 
     if (web->host->name) {
         //  Canonical host name
         hostname = sclone(web->host->name);
     } else {
-        /*
-            Hostname from the listening endpoint, e.g. "http://example.com:4240". An endpoint
-            that names no host, "http://:80", must not yield ":80": fall through to the
-            socket address instead.
-         */
+        //  Hostname from the listening endpoint. An endpoint without a host ("http://:80") uses the socket address.
         if ((cp = strstr(web->listen->endpoint, "://")) != 0 && cp[3] && cp[3] != ':') {
             hostname = sclone(&cp[3]);
         } else {
+            //  No response here: a caller may be writing the response headers
             if (rGetSocketAddr(web->sock, (char*) &ipbuf, sizeof(ipbuf), &port) < 0) {
-                webError(web, -400, "Missing hostname");
                 return 0;
             }
             if (smatch(ipbuf, "::1") || smatch(ipbuf, "127.0.0.1")) {
                 hostname = sfmt("localhost:%d", port);
             } else if (smatch(ipbuf, "0.0.0.0") && web->host->ip) {
                 hostname = sfmt("%s:%d", web->host->ip, port);
+            } else if (schr(ipbuf, ':')) {
+                //  An IPv6 literal is bracketed in a URI authority. A zone identifier cannot be sent, so drop it.
+                if ((cp = schr(ipbuf, '%')) != 0) {
+                    *cp = '\0';
+                }
+                hostname = sfmt("[%s]:%d", ipbuf, port);
             } else {
                 hostname = sfmt("%s:%d", ipbuf, port);
             }
@@ -7663,10 +8327,12 @@ PUBLIC char *webGetHostName(Web *web)
  */
 PUBLIC void webRedirect(Web *web, int status, cchar *target)
 {
-    char  *currentPort, *buf, *freeHost, ip[256], pbuf[16], *uri;
+    char  *currentPort, *buf, *freeHost, *bracket, pbuf[16], *uri, *encPath, *encHash;
     cchar *host, *path, *psep, *qsep, *hsep, *query, *hash, *scheme;
     int   port;
+    bool  local;
 
+    currentPort = NULL;
     /*
         Read the body to ensure that the request is complete.
      */
@@ -7677,34 +8343,50 @@ PUBLIC void webRedirect(Web *web, int status, cchar *target)
         webWriteResponseString(web, 404, "Cannot parse redirection target");
         return;
     }
-    if (!port && !scheme && !host && !web->host->name) {
+    encPath = encHash = 0;
+    if (!path) {
         /*
-            Use the configured port; a proxy's backend port may be inaccessible to clients.
+            If a path isn't supplied in the target, keep the current path, query and hash. The path
+            and hash are decoded, so encode them as components. The query is still encoded.
          */
-        rGetSocketAddr(web->sock, ip, sizeof(ip), &port);
+        path = encPath = webEncodeUri(&web->path[1], 1);
+        if (!query) {
+            query = web->query ? web->query : NULL;
+        }
+        if (!hash && web->hash) {
+            hash = encHash = webEncodeUri(web->hash, 1);
+        }
     }
-    if (!host) {
-        freeHost = webGetHostName(web);
-        host = stok(freeHost, ":", &currentPort);
+    /*
+        Without web.name, a target with no scheme, host or port stays relative so the client keeps its own.
+        A path starting "/" or "\" would make a network-path reference to another site.
+     */
+    local = !scheme && !host && !port && !web->host->name && *path != '/' && *path != '\\';
+    freeHost = 0;
+    if (!host && !local) {
+        //  The connection may already be closed, leaving no socket address
+        if ((freeHost = webGetHostName(web)) == 0) {
+            rFree(encPath);
+            rFree(encHash);
+            rFree(buf);
+            webError(web, -500, "Cannot determine the host name");
+            return;
+        }
+        if (*freeHost == '[' && (bracket = schr(freeHost, ']')) != 0) {
+            //  Keep an IPv6 literal whole: its colons are not the port separator
+            currentPort = bracket[1] == ':' ? &bracket[2] : 0;
+            bracket[1] = '\0';
+            host = freeHost;
+        } else {
+            host = stok(freeHost, ":", &currentPort);
+        }
         if (!port && currentPort && (!scheme || smatch(web->scheme, scheme))) {
             //  Use current port if the scheme isn't changing
             port = (int) stoi(currentPort);
         }
-    } else {
-        freeHost = 0;
     }
     if (!scheme) {
         scheme = rIsSocketSecure(web->sock) ? "https" : "http";
-    }
-    if (!path) {
-        //  If a path isn't supplied in the target, keep the current path, query and hash
-        path = &web->path[1];
-        if (!query) {
-            query = web->query ? web->query : NULL;
-        }
-        if (!hash) {
-            hash = web->hash ? web->hash : NULL;
-        }
     }
     qsep = query ? "?" : "";
     hsep = hash ? "#" : "";
@@ -7721,9 +8403,15 @@ PUBLIC void webRedirect(Web *web, int status, cchar *target)
         pbuf[0] = '\0';
     }
     psep = port ? ":" : "";
-    uri = sfmt("%s://%s%s%s/%s%s%s%s%s", scheme, host, psep, pbuf, path, qsep, query, hsep, hash);
+    if (local) {
+        uri = sfmt("/%s%s%s%s%s", path, qsep, query, hsep, hash);
+    } else {
+        uri = sfmt("%s://%s%s%s/%s%s%s%s%s", scheme, host, psep, pbuf, path, qsep, query, hsep, hash);
+    }
     sendRedirect(web, status, uri);
     rFree(uri);
+    rFree(encPath);
+    rFree(encHash);
     rFree(freeHost);
     rFree(buf);
 }
@@ -7743,8 +8431,9 @@ PUBLIC void webRedirectLocal(Web *web, int status, cchar *path)
 
 static void sendRedirect(Web *web, int status, cchar *location)
 {
+    //  The location is an encoded URI reference: encode only what cannot appear in a header, not its escapes
     rFree(web->redirect);
-    web->redirect = webEncode(location);
+    web->redirect = webEncodeUri(location, 0);
     web->upgrade = NULL;
     webWriteResponseString(web, status, NULL);
 }
@@ -7765,11 +8454,9 @@ PUBLIC int webError(Web *web, int status, cchar *fmt, ...)
         va_end(args);
     }
     if (web->wroteHeaders && !web->finalized) {
-        /* Close incomplete responses after headers are committed. Already finalized responses remain a no-op. */
-        rTrace("web", "%s", web->error);
-        web->close = 1;
-        webHook(web, WEB_HOOK_ERROR);
-        return R_ERR_CANT_COMPLETE;
+        //  Headers are committed: abort so a later webFinalize cannot frame the truncated body as complete
+        traceMessage(web->error);
+        return webNetError(web, NULL);
     }
     webWriteResponseString(web, status, NULL);
     webHook(web, WEB_HOOK_ERROR);
@@ -7787,13 +8474,32 @@ PUBLIC int webNetError(Web *web, cchar *fmt, ...)
     va_start(args, fmt);
     if (!web->error && fmt) {
         web->error = sfmtv(fmt, args);
-        rTrace("web", "%s", web->error);
+        traceMessage(web->error);
     }
     web->status = 550;
     va_end(args);
     rCloseSocket(web->sock);
     webHook(web, WEB_HOOK_ERROR);
     return R_ERR_CANT_COMPLETE;
+}
+
+/*
+    Trace a one-line response message. Newlines are escaped as the message may carry request text.
+ */
+static void traceMessage(cchar *msg)
+{
+    char *line;
+
+    if (!msg) {
+        return;
+    }
+    if (schr(msg, '\n') == 0) {
+        rTrace("web", "%s", msg);
+        return;
+    }
+    line = sreplace(msg, "\n", "\\x0a");
+    rTrace("web", "%s", line);
+    rFree(line);
 }
 
 static bool isprintable(cchar *s, size_t len)
@@ -7866,9 +8572,23 @@ PUBLIC int webInitSessions(WebHost *host)
     return 0;
 }
 
+/*
+    A session expires when idle for its lifespan or when web.timeouts.sessionLifetime after it was
+    created, whichever is first. Timeouts may be "infinite", so the sums saturate.
+ */
+static Ticks getSessionExpiry(WebHost *host, WebSession *sp, Ticks now)
+{
+    Ticks idle, lifetime;
+
+    idle = sp->lifespan >= MAXINT64 - now ? MAXINT64 : now + sp->lifespan;
+    lifetime = host->sessionLifetime >= MAXINT64 - sp->created ? MAXINT64 : sp->created + host->sessionLifetime;
+    return min(idle, lifetime);
+}
+
 static WebSession *webAllocSession(Web *web, Ticks lifespan)
 {
     WebSession *sp;
+    char       client[ME_MAX_IP];
 
     assert(web);
 
@@ -7876,7 +8596,9 @@ static WebSession *webAllocSession(Web *web, Ticks lifespan)
         return 0;
     }
     sp->lifespan = lifespan;
-    sp->expires = rGetTicks() + lifespan;
+    sp->created = rGetTicks();
+    sp->expires = getSessionExpiry(web->host, sp, sp->created);
+    sp->client = webGetClientKey(web, client, sizeof(client)) ? sclone(client) : 0;
     if ((sp->id = cryptID(32)) == 0) {
         webFreeSession(sp);
         return 0;
@@ -7884,8 +8606,7 @@ static WebSession *webAllocSession(Web *web, Ticks lifespan)
 
     //  Variable names come from callers and may be request data, so the cache owns copies
     if ((sp->cache = rAllocHash(0, R_TEMPORAL_NAME | R_DYNAMIC_VALUE)) == 0) {
-        rFree(sp->id);
-        rFree(sp);
+        webFreeSession(sp);
         return 0;
     }
     if (rAddName(web->host->sessions, sp->id, sp, 0) == 0) {
@@ -7903,8 +8624,52 @@ PUBLIC void webFreeSession(WebSession *sp)
         rFreeHash(sp->cache);
         sp->cache = 0;
     }
+    rFree(sp->client);
     rFree(sp->id);
     rFree(sp);
+}
+
+/*
+    Release a session already removed from host->sessions. Requests holding it are detached. If one does,
+    or "holder" is given, the session is retired to that request and freed when the request ends, so the
+    values it returned from webGetSessionVar stay valid for the rest of the request.
+ */
+static void releaseSession(WebHost *host, WebSession *sp, Web *holder)
+{
+    Web *web;
+    int next;
+
+    for (ITERATE_ITEMS(host->webs, web, next)) {
+        if (web->session == sp) {
+            web->session = 0;
+            if (!holder) {
+                holder = web;
+            }
+        }
+    }
+    if (holder) {
+        if (holder->session == sp) {
+            holder->session = 0;
+        }
+        if (!holder->retiredSessions) {
+            holder->retiredSessions = rAllocList(0, 0);
+        }
+        rAddItem(holder->retiredSessions, sp);
+    } else {
+        webFreeSession(sp);
+    }
+}
+
+PUBLIC void webFreeRetiredSessions(Web *web)
+{
+    WebSession *sp;
+    int        next;
+
+    for (ITERATE_ITEMS(web->retiredSessions, sp, next)) {
+        webFreeSession(sp);
+    }
+    rFreeList(web->retiredSessions);
+    web->retiredSessions = 0;
 }
 
 /*
@@ -7916,8 +8681,7 @@ static void removeSession(Web *web)
 
     if ((session = webGetSession(web, 0)) != 0) {
         rRemoveName(web->host->sessions, session->id);
-        webFreeSession(session);
-        web->session = 0;
+        releaseSession(web->host, session, web);
         rFree(web->sessionId);
         web->sessionId = 0;
     }
@@ -7931,16 +8695,26 @@ PUBLIC void webDestroySession(Web *web)
     }
 }
 
+static int compareExpires(cvoid *a, cvoid *b, void *ctx)
+{
+    Ticks ea, eb;
+
+    (void) ctx;
+    ea = (*(WebSession**) a)->expires;
+    eb = (*(WebSession**) b)->expires;
+    return ea < eb ? -1 : ea > eb ? 1 : 0;
+}
+
 /*
-    Destroy every session logged in as the user. Requests in flight that hold one are detached first.
+    Keep at most "keep" sessions logged in as the user, destroying the least recently used first.
+    Requests in flight that hold one are detached first.
  */
-PUBLIC void webDestroyUserSessions(WebHost *host, cchar *username)
+PUBLIC void webTrimUserSessions(WebHost *host, cchar *username, int keep)
 {
     WebSession *sp;
-    Web        *web;
     RName      *np;
     RList      *sessions;
-    int        next, wnext;
+    int        count, next;
 
     if (!host || !username) {
         return;
@@ -7952,23 +8726,28 @@ PUBLIC void webDestroyUserSessions(WebHost *host, cchar *username)
             rAddItem(sessions, sp);
         }
     }
-    for (ITERATE_ITEMS(sessions, sp, next)) {
-        for (ITERATE_ITEMS(host->webs, web, wnext)) {
-            if (web->session == sp) {
-                web->session = 0;
+    count = rGetListLength(sessions);
+    if (count > keep) {
+        rSortList(sessions, compareExpires, 0);
+        for (ITERATE_ITEMS(sessions, sp, next)) {
+            if (count-- <= keep) {
+                break;
             }
+            rRemoveName(host->sessions, sp->id);
+            releaseSession(host, sp, 0);
         }
-        rRemoveName(host->sessions, sp->id);
-        webFreeSession(sp);
     }
     rFreeList(sessions);
 }
 
+PUBLIC void webDestroyUserSessions(WebHost *host, cchar *username)
+{
+    webTrimUserSessions(host, username, 0);
+}
+
 /*
-    Replace the session. The old session is dropped without emitting a clearing cookie: createSession
-    writes a Set-Cookie for the same name immediately afterwards, and same-named response headers do
-    not reach the wire in insertion order, so a clear emitted here could arrive last and log the
-    client out while leaving an authenticated session behind that nothing can reach or evict.
+    Replace the session. The old session is dropped without a clearing cookie: createSession sets the same
+    cookie next, and header order on the wire is not guaranteed, so a clear could arrive last.
  */
 PUBLIC WebSession *webCreateSession(Web *web)
 {
@@ -7978,14 +8757,8 @@ PUBLIC WebSession *webCreateSession(Web *web)
 
 /*
     Get the user session by parsing the cookie. If "create" is true, create the session if required.
-
-    The session id is cached on the request, never the WebSession pointer. Sessions are owned by
-    host->sessions and are freed by logout, by expiry pruning and by anonymous eviction, none of
-    which can see the borrows held by in-flight requests. Ioto is cooperatively scheduled and a
-    request yields in webProcessUpload and webReadBody after the session has first been resolved, so
-    a cached pointer could be freed under it and every later call would read and write freed memory.
-    Re-resolving the id on each call makes the cache a lookup accelerator rather than a lifetime
-    assertion: a session freed while a request holds it is simply gone from that request's view.
+    The request caches the session id, not the pointer, and re-resolves it on each call: the session may be
+    freed while the request fiber yields.
  */
 WebSession *webGetSession(Web *web, int create)
 {
@@ -7998,12 +8771,18 @@ WebSession *webGetSession(Web *web, int create)
     }
     session = web->sessionId ? rLookupName(web->host->sessions, web->sessionId) : 0;
 
+    if (session && session->expires <= rGetTicks()) {
+        //  Expired now, not when the periodic prune next runs
+        rRemoveName(web->host->sessions, session->id);
+        releaseSession(web->host, session, web);
+        session = 0;
+    }
     if (!session && create) {
         session = createSession(web);
     }
     web->session = session;
     if (session) {
-        session->expires = rGetTicks() + session->lifespan;
+        session->expires = getSessionExpiry(web->host, session, rGetTicks());
     }
     return session;
 }
@@ -8018,15 +8797,12 @@ static WebSession *createSession(Web *web)
 
     count = rGetHashLength(host->sessions);
     if (count >= host->maxSessions) {
-        /*
-            Reclaim before refusing. Pruning is otherwise only periodic, so a burst can hit the
-            limit while the table is largely expired.
-         */
+        //  Reclaim expired sessions before refusing: pruning is otherwise only periodic
         pruneExpired(host);
         count = rGetHashLength(host->sessions);
     }
     if (count >= host->maxSessions && !evictAnonymousSession(host)) {
-        //  Still full and every session has authenticated - the limit is genuinely reached
+        //  Still full and every session has authenticated: the limit is genuinely reached
         rDebug("session", "Session table full (%d) with authenticated sessions", count);
         webError(web, 429, "Failed to create session");
         return 0;
@@ -8061,12 +8837,7 @@ PUBLIC char *webParseCookie(Web *web, cchar *name)
     for (tok = buf; tok && tok < end; ) {
         cookie = stok(tok, ";", &tok);
         if (cookie == 0) {
-            /*
-                A header of nothing but delimiters. stok returns NULL here, and passing that to the
-                next stok makes it resume from vtok, which nothing has assigned - a read through an
-                uninitialised pointer and, when a delimiter is found in the residue, a NUL write
-                through it.
-             */
+            //  A header of nothing but delimiters. Passing NULL to the next stok would resume from an unset vtok.
             break;
         }
         cookie = strim(cookie, " ", R_TRIM_START);
@@ -8169,7 +8940,7 @@ static int pruneExpired(WebHost *host)
     //  Now remove and free the expired sessions
     for (ITERATE_ITEMS(expired, sp, next)) {
         rRemoveName(host->sessions, sp->id);
-        webFreeSession(sp);
+        releaseSession(host, sp, 0);
     }
     removed = rGetListLength(expired);
     rFreeList(expired);
@@ -8177,37 +8948,47 @@ static int pruneExpired(WebHost *host)
 }
 
 /*
-    Evict the least recently used session that has not authenticated.
-
-    Sessions are created before authentication - webAddSecurityToken creates one to hand an
-    anonymous client an XSRF token - so unauthenticated sessions can fill the table and lock out
-    every login. Anonymous traffic must not be able to deny the login path, so when the table is
-    full an anonymous session yields to a new one. A session that has authenticated is never
-    evicted this way; if the table is full of them, the limit is genuinely reached.
-
-    expires slides forward on each access, so the smallest expires is the least recently used.
+    Evict an anonymous session to make room for a new one, so anonymous sessions (e.g. for XSRF tokens) cannot
+    lock out logins. Authenticated sessions are never evicted. The victim is the least recently used (smallest
+    expires) anonymous session of the client holding the most, so a flooding client displaces its own.
  */
 static bool evictAnonymousSession(WebHost *host)
 {
-    WebSession *sp, *oldest;
+    WebSession *sp, *victim;
+    RHash      *counts;
     RName      *np;
+    cchar      *client;
+    ssize      count, most;
 
-    oldest = 0;
+    //  Count the anonymous sessions each client holds
+    counts = rAllocHash(0, R_TEMPORAL_NAME | R_STATIC_VALUE);
+    for (ITERATE_NAMES(host->sessions, np)) {
+        sp = (WebSession*) np->value;
+        if (rLookupName(sp->cache, WEB_SESSION_USERNAME) == 0) {
+            client = sp->client ? sp->client : "";
+            rAddName(counts, client, (void*) ((ssize) rLookupName(counts, client) + 1), 0);
+        }
+    }
+    victim = 0;
+    most = 0;
     for (ITERATE_NAMES(host->sessions, np)) {
         sp = (WebSession*) np->value;
         if (rLookupName(sp->cache, WEB_SESSION_USERNAME) != 0) {
-            //  Authenticated - not a candidate
+            //  Authenticated: not a candidate
             continue;
         }
-        if (oldest == 0 || sp->expires < oldest->expires) {
-            oldest = sp;
+        count = (ssize) rLookupName(counts, sp->client ? sp->client : "");
+        if (count > most || (victim && count == most && sp->expires < victim->expires)) {
+            victim = sp;
+            most = count;
         }
     }
-    if (oldest == 0) {
+    rFreeHash(counts);
+    if (victim == 0) {
         return 0;
     }
-    rRemoveName(host->sessions, oldest->id);
-    webFreeSession(oldest);
+    rRemoveName(host->sessions, victim->id);
+    releaseSession(host, victim, 0);
     return 1;
 }
 
@@ -8228,14 +9009,8 @@ static void pruneSessions(WebHost *host)
     This will create a security token and save it in session state.
     This will not send the token to the client. Use webAddSecurityToken to send the XSRF token to the client.
     Security tokens are expected to be sent with POST requests to verify the request is not being forged.
-    Note: a session is identified by its cookie value ALONE. There is no client-address pairing
-    and no other binding - possession of the cookie is sufficient to use the session. This is the
-    normal property of a cookie session; address pairing is deliberately not implemented because
-    it breaks mobile clients, carrier NAT and load-balanced deployments while being defeated by
-    any attacker on the same NAT, which on a device LAN is the likely attacker.
-
-    The controls that do protect the token are: 128 bits from the system RNG, HttpOnly, SameSite,
-    Secure on TLS connections, and regeneration on login.
+    A session is identified by its cookie alone. Client-address pairing is deliberately not implemented as it
+    breaks mobile, NAT and load-balanced clients.
  */
 PUBLIC cchar *webGetSecurityToken(Web *web, bool recreate)
 {
@@ -8344,6 +9119,13 @@ PUBLIC void webDestroyUserSessions(WebHost *host, cchar *username)
     (void) username;
 }
 
+PUBLIC void webTrimUserSessions(WebHost *host, cchar *username, int keep)
+{
+    (void) host;
+    (void) username;
+    (void) keep;
+}
+
 PUBLIC WebSession *webCreateSession(Web *web)
 {
     (void) web;
@@ -8418,7 +9200,7 @@ PUBLIC char *webGetCookie(Web *web, cchar *name)
     for (tok = buf; tok && tok < end; ) {
         cookie = stok(tok, ";", &tok);
         if (cookie == 0) {
-            //  Nothing but delimiters - see webParseCookie
+            //  Nothing but delimiters: see webParseCookie
             break;
         }
         cookie = strim(cookie, " ", R_TRIM_BOTH);
@@ -8480,11 +9262,7 @@ PUBLIC int webSetCookie(Web *web, cchar *name, cchar *value, cchar *path, Ticks 
     Ticks   maxAge;
     bool    remove;
 
-    /*
-        A null value means remove the cookie. That has to be an expiry the client acts on: a
-        lifespan of zero otherwise selects the configured session timeout below, which stored an
-        empty cookie for the whole session lifetime instead of deleting it.
-     */
+    //  A null value removes the cookie, so it needs an expiry: a zero lifespan would select the session timeout
     remove = value == NULL;
     if (remove) {
         value = "";
@@ -8514,17 +9292,13 @@ PUBLIC int webSetCookie(Web *web, cchar *name, cchar *value, cchar *path, Ticks 
     if (flags & WEB_COOKIE_OVERRIDE) {
         httpOnly = flags & WEB_COOKIE_HTTP_ONLY ? "HttpOnly; " : "";
         secure = flags & WEB_COOKIE_SECURE ? "Secure; " : "";
-        sameSite = flags & WEB_COOKIE_SAME_SITE ? host->sameSite : "Lax";
     } else {
         httpOnly = host->httpOnly ? "HttpOnly; " : "";
-        secure = rIsSocketSecure(web->sock) ? "Secure; " : "";
-        sameSite = host->sameSite ? host->sameSite : "Lax";
+        secure = host->secureCookie > 0 || (host->secureCookie == 0 && rIsSocketSecure(web->sock)) ? "Secure; " : "";
     }
-    /*
-        Max-Age is a Ticks (int64). It must be passed as a long long with a %lld conversion.
-        A %d conversion would consume only one varargs slot on 32-bit ABIs and shift every
-        pointer argument that follows.
-     */
+    //  An override sets HttpOnly and Secure per cookie but never weakens the configured SameSite
+    sameSite = host->sameSite ? host->sameSite : "Lax";
+    //  Max-Age is Ticks (int64): pass as long long with %lld, or 32-bit ABIs misalign later varargs
     if (remove) {
         //  Expires as well as Max-Age: clients predating RFC 6265 honour only the former
         webAddHeader(web, "Set-Cookie",
@@ -8587,32 +9361,17 @@ PUBLIC void webSocketClose(WebHost *host)
 }
 
 /*
-    Validate the Origin of a WebSocket upgrade.
-
-    The WebSocket handshake is deliberately exempt from the same-origin policy - RFC 6455 4.2.2
-    puts the check on the server, because a browser will open a cross-origin WebSocket and send
-    the target's cookies with the handshake. Without this check, any page the victim visits can
-    open a socket to the device and inherit their authenticated session, and unlike a cross-origin
-    fetch there is no preflight and no response header that stops it.
-
-    Policy:
-      - Origin present: it must match the request Host, or appear in web.webSockets.origins.
-        Configuring "*" opts out explicitly.
-      - Origin absent: allowed. Only a browser attaches Origin automatically, so an absent Origin
-        is not the browser-mediated attack this defends against - and a non-browser attacker can
-        send any Origin it likes, so refusing the absent case costs legitimate non-browser clients
-        (which device deployments commonly have) and buys nothing.
-
-    Host is the right reference for the same-origin case: a browser sets it to the target it is
-    connecting to and the attacking page cannot forge it, so Origin == Host is exactly "the page
-    that opened this socket was served by us".
+    Validate the Origin of a WebSocket upgrade. Browsers send cookies on cross-origin WebSocket handshakes
+    without a preflight, so the server must check. A present Origin must match Host (which the page cannot forge)
+    or web.webSockets.origins ("*" opts out). An absent Origin is allowed: only browsers set it.
  */
 static bool checkOrigin(Web *web)
 {
     if (webMatchOrigin(web, web->host->webSocketsOrigins)) {
         return 1;
     }
-    rError("web", "WebSocket upgrade refused: Origin %s is not the same origin and is not in "
+    //  Client triggered, so trace a bounded prefix rather than write an error record per request
+    rTrace("web", "WebSocket upgrade refused: Origin %.80s is not the same origin and is not in "
            "web.webSockets.origins", web->origin);
     return 0;
 }
@@ -8629,7 +9388,7 @@ PUBLIC int webUpgradeSocket(Web *web)
     }
     host = web->host;
 
-    /* Reject body-framed handshake bytes; an intermediary already treats them as HTTP, not WebSocket frames. */
+    //  Reject body-framed handshake bytes; an intermediary treats them as HTTP, not WebSocket frames
     if (web->rxLen > 0 || web->chunked) {
         webError(web, 400, "WebSocket upgrade request must not have a body");
         return R_ERR_BAD_ARGS;
@@ -8711,23 +9470,17 @@ static int addHeaders(Web *web)
 {
     cchar *key, *protocol;
     char  keybuf[128];
-    int   version;
+    char  version[16];
 
     assert(web);
 
-    version = (int) stoi(webGetHeader(web, "sec-websocket-version"));
-    if (version < WS_VERSION) {
+    //  RFC 6455 section 4.4: only the exact version this server speaks is accepted
+    if (!smatch(webGetHeader(web, "sec-websocket-version"), SFMT(version, "%d", WS_VERSION))) {
         webAddHeader(web, "Sec-WebSocket-Version", "%d", WS_VERSION);
-        webError(web, 400, "Unsupported Sec-WebSocket-Version");
+        webError(web, 426, "Unsupported Sec-WebSocket-Version");
         return R_ERR_BAD_ARGS;
     }
-    /*
-        RFC 6455 section 4.1: the key is the base64 encoding of a 16 byte nonce, so exactly 24
-        base64 characters. Validating it here keeps an attacker-length value away from the join
-        below: sjoinbuf refuses rather than truncates and leaves the destination untouched, so an
-        unchecked join left the SHA-1 running over uninitialised stack and encoded the digest of it
-        into the response.
-     */
+    //  RFC 6455 4.1: exactly 24 base64 characters. A failed join below would hash uninitialized stack.
     if ((key = webGetHeader(web, "sec-websocket-key")) == 0 || slen(key) != WS_KEY_LEN ||
         sspn(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != WS_KEY_LEN) {
         webError(web, 400, "Bad Sec-WebSocket-Key");
@@ -8958,11 +9711,7 @@ static void eventAction(Web *web)
         return;
     }
 
-    /*
-        "id" selects an explicit starting event id. This exercises the int64 id conversion
-        in webWriteEvent, where a narrow conversion would shift the two string arguments
-        that follow it.
-     */
+    //  "id" sets the starting event id, exercising webWriteEvent's int64 id argument
     id = stoi(webGetQueryVar(web, "id", "0"));
     count = (int) stoi(webGetQueryVar(web, "count", "100"));
 
@@ -9137,10 +9886,7 @@ static void sessionAction(Web *web)
         rFree(token);
 
     } else if (smatch(web->path, "/test/session/setvar")) {
-        /*
-            Store a caller-supplied value in a session variable and echo it back.
-            Used to verify the value is never interpreted as a printf format string.
-         */
+        //  Echo a caller-supplied session variable, which must never be used as a format string
         name = webGetQueryVar(web, "name", "var");
         value = webGetQueryVar(web, "value", "");
         webSetSessionVar(web, name, "%s", value);
@@ -9151,9 +9897,7 @@ static void sessionAction(Web *web)
         webWriteFmt(web, "%s", webGetSessionVar(web, name, ""));
 
     } else if (smatch(web->path, "/test/session/login")) {
-        /*
-            Log in a caller-supplied username. The username must never be used as a format string.
-         */
+        //  Log in a caller-supplied username, which must never be used as a format string
         name = webGetQueryVar(web, "user", "");
         value = webGetQueryVar(web, "role", "user");
         if (webLogin(web, name, value)) {
@@ -9251,15 +9995,8 @@ static void streamAction(Web *web)
 
 #if ME_COM_WEBSOCK
 /*
-    Echo back user provided message.
-    On connected, buf will be null
-
-    The WebSocket layer delivers each frame as it arrives: WS_EVENT_PARTIAL_MESSAGE for every frame
-    but the last, and WS_EVENT_MESSAGE for the last, each carrying only that frame's own bytes. It
-    does not reassemble. Echoing the payload of WS_EVENT_MESSAGE alone therefore returns just the
-    final fragment of a fragmented message, which is what the Autobahn suite reported for 30 of its
-    cases. Fragments are accumulated here so the echo is the whole message. The accumulator is
-    bounded by the connection's maxMessage, which the WebSocket layer enforces on the way in.
+    Echo back user provided message. On connected, buf will be null.
+    Frames arrive unassembled, so fragments are accumulated to echo the whole message (bounded by maxMessage).
  */
 static void onEvent(WebSocket *ws, int event, cchar *buf, size_t len, Web *web)
 {
@@ -9426,7 +10163,9 @@ static WebUpload *allocUpload(Web *web, cchar *name, cchar *filename);
 static void freeUpload(WebUpload *up);
 static int createUploadFile(cchar *dir, char **filename);
 static char *findBoundary(cchar *contentType);
+static int nextParam(char **pp, char **name, char **value);
 static size_t getUploadDataLength(Web *web);
+static int processParts(Web *web);
 static int processUploadData(Web *web);
 static int processUploadHeaders(Web *web);
 
@@ -9434,6 +10173,7 @@ static int processUploadHeaders(Web *web);
 
 /*
     Parse a possibly quoted boundary parameter (RFC 2046 5.1.1). Return an allocated value or NULL.
+    A repeated boundary parameter has no single value (RFC 2045 5.1) and returns NULL.
  */
 static char *findBoundary(cchar *contentType)
 {
@@ -9445,6 +10185,11 @@ static char *findBoundary(cchar *contentType)
     for (param = stok(params, ";", &tok); param; param = stok(NULL, ";", &tok)) {
         param = strim(param, " \t", R_TRIM_BOTH);
         if (sncaselesscmp(param, "boundary=", 9) == 0) {
+            if (result) {
+                rFree(result);
+                result = 0;
+                break;
+            }
             value = param + 9;
             if (*value == '"') {
                 value++;
@@ -9453,14 +10198,63 @@ static char *findBoundary(cchar *contentType)
                 }
                 *end = '\0';
             }
-            if (*value) {
-                result = sclone(value);
+            if (*value == '\0') {
+                break;
             }
-            break;
+            result = sclone(value);
         }
     }
     rFree(params);
     return result;
+}
+
+/*
+    Parse the next Content-Disposition parameter in place, honoring quoted-string values (RFC 7578 4.2,
+    RFC 2183 2). A parameter without "=", such as the "form-data" type, has a NULL value.
+    Return 1 for a parameter, 0 at the end and negative for an unterminated or malformed quoted string.
+ */
+static int nextParam(char **pp, char **name, char **value)
+{
+    char *cp;
+    bool quoted;
+
+    for (cp = *pp; *cp == ' ' || *cp == '\t' || *cp == ';'; cp++) {}
+    if (*cp == '\0') {
+        return 0;
+    }
+    *name = cp;
+    *value = 0;
+    quoted = 0;
+    for (; *cp && *cp != '=' && *cp != ';'; cp++) {}
+    if (*cp == '=') {
+        *cp++ = '\0';
+        for (; *cp == ' ' || *cp == '\t'; cp++) {}
+        *value = cp;
+        if (*cp == '"') {
+            //  Take the quoted value literally (RFC 7578 4.2) so a backslash stays for the filename check to see
+            quoted = 1;
+            for (*value = ++cp; *cp && *cp != '"'; cp++) {}
+            if (*cp != '"') {
+                return R_ERR_BAD_ARGS;
+            }
+            *cp = '\0';
+            for (cp++; *cp == ' ' || *cp == '\t'; cp++) {}
+            if (*cp && *cp != ';') {
+                return R_ERR_BAD_ARGS;
+            }
+        } else {
+            for (; *cp && *cp != ';'; cp++) {}
+        }
+    }
+    if (*cp) {
+        *cp++ = '\0';
+    }
+    *pp = cp;
+    *name = strim(*name, " \t", R_TRIM_END);
+    if (*value && !quoted) {
+        *value = strim(*value, " \t", R_TRIM_END);
+    }
+    return 1;
 }
 
 PUBLIC int webInitUpload(Web *web)
@@ -9471,22 +10265,21 @@ PUBLIC int webInitUpload(Web *web)
         webError(web, 400, "Bad boundary");
         return R_ERR_BAD_ARGS;
     }
-    /*
-        Check the 70-character boundary limit before allocating upload state (RFC 2046 5.1.1). Oversized boundaries
-        cannot fit the part scanner.
-     */
+    //  Check the 70-character limit (RFC 2046 5.1.1) before allocating: longer cannot fit the part scanner
     if (slen(boundary) > WEB_MAX_BOUNDARY) {
         rFree(boundary);
         webError(web, 400, "Upload boundary is too long");
         return R_ERR_BAD_ARGS;
     }
-    web->boundary = sjoin("--", boundary, NULL);
+    //  The part delimiter is CRLF, two hyphens and the boundary (RFC 2046 5.1.1)
+    web->boundary = sjoin("\r\n--", boundary, NULL);
     rFree(boundary);
     web->boundaryLen = slen(web->boundary);
     web->uploads = rAllocHash(0, 0);
     web->uploadList = rAllocList(0, 0);
     web->numUploads = 0;
     web->uploadSize = 0;
+    web->uploadFieldSize = 0;
     if (!web->vars) {
         web->vars = jsonAlloc();
     }
@@ -9503,10 +10296,7 @@ PUBLIC void webFreeUpload(Web *web)
     web->boundary = 0;
     if (web->uploads == 0) return;
 
-    /*
-        Free from the list, which owns every upload including any that a duplicate part name
-        displaced from the hash.
-     */
+    //  The list owns every upload, including any displaced from the hash by a duplicate name
     for (ITERATE_ITEMS(web->uploadList, upload, next)) {
         freeUpload(upload);
     }
@@ -9529,14 +10319,9 @@ static WebUpload *allocUpload(Web *web, cchar *name, cchar *clientFilename)
     char      *filename, *path;
     int       fd;
 
-    /*
-        Count files here rather than parts in the boundary loop: this is the only path that opens
-        a descriptor and consumes an upload-directory inode, so it is the resource the limit is
-        for. Non-file parts are bounded separately by web.limits.vars via webAddRequestVar.
-        A configured zero disables the limit.
-     */
+    //  Limit files, not parts: non-file parts are bounded by web.limits.vars. Zero disables the limit.
     if (web->host->maxUploads > 0 && ++web->numUploads > web->host->maxUploads) {
-        webError(web, 413, "Too many files uploaded");
+        webError(web, -413, "Too many files uploaded");
         return 0;
     }
     if (!name || *name == '\0') {
@@ -9551,8 +10336,9 @@ static WebUpload *allocUpload(Web *web, cchar *name, cchar *clientFilename)
         webError(web, -400, "Bad upload client filename");
         return 0;
     }
-    // Enhanced validation against directory traversal
-    if (*path == '.' || scontains(path, "..") || strpbrk(path, "\\/:*?<>|~\"'%`^\n\r\t\f")) {
+    //  Refuse traversal, and Windows device names or trailing dots or spaces that would open another file
+    if (*path == '.' || scontains(path, "..") || strpbrk(path, "\\/:*?<>|~\"'%`^\n\r\t\f") ||
+        webIsDeviceName(path) || sends(path, ".") || sends(path, " ")) {
         webError(web, -400, "Bad upload client filename");
         rFree(path);
         return 0;
@@ -9568,7 +10354,7 @@ static WebUpload *allocUpload(Web *web, cchar *name, cchar *clientFilename)
         Create the file to hold the uploaded data
      */
     if ((fd = createUploadFile(web->host->uploadDir, &filename)) < 0) {
-        webError(web, 500, "Cannot create upload temp file. Check upload directory configuration");
+        webError(web, -500, "Cannot create upload temp file. Check upload directory configuration");
         rFree(path);
         return 0;
     }
@@ -9593,9 +10379,8 @@ static WebUpload *allocUpload(Web *web, cchar *name, cchar *clientFilename)
 }
 
 /*
-    Keep the descriptor from exclusive creation. Never reopen a temporary pathname: even an
-    O_NOFOLLOW reopen would still permit replacement by a regular file or a hard link.
-    Local to web until the companion r temporary-file descriptor API is available.
+    Create a temporary file exclusively and keep its descriptor. Never reopen the pathname: it could
+    have been replaced.
  */
 static int createUploadFile(cchar *dir, char **filename)
 {
@@ -9617,7 +10402,7 @@ static int createUploadFile(cchar *dir, char **filename)
         if ((path = sjoin(dir, "/tmp-", token, ".tmp", NULL)) == NULL) {
             return -1;
         }
-        fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0600);
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_BINARY | O_CLOEXEC, 0600);
         if (fd >= 0) {
             *filename = path;
             return fd;
@@ -9633,7 +10418,7 @@ static int createUploadFile(cchar *dir, char **filename)
 
 static void freeUpload(WebUpload *upload)
 {
-    /* Close before unlinking; Windows _open does not allow deletion of open files. */
+    //  Close before unlinking: Windows cannot delete open files
     if (upload->fd >= 0) {
         close(upload->fd);
         upload->fd = -1;
@@ -9650,11 +10435,32 @@ static void freeUpload(WebUpload *upload)
 
 PUBLIC int webProcessUpload(Web *web)
 {
-    char  suffix[8];
-    ssize nbytes;
+    int rc;
 
-    while (1) {
-        if ((nbytes = webBufferUntil(web, web->boundary, WEB_BUF_BOOST_2X)) <= 0) {
+    if ((rc = processParts(web)) < 0) {
+        //  A refused body is never delivered, so remove its staged files now, not after the rest is drained
+        webFreeUpload(web);
+    }
+    return rc;
+}
+
+static int processParts(Web *web)
+{
+    char  suffix[8], *delim;
+    ssize nbytes;
+    bool  first;
+
+    for (first = 1; ; first = 0) {
+        if (first) {
+            //  The first delimiter may open the body without its CRLF. After a preamble it must have it.
+            if ((nbytes = webBufferUntil(web, &web->boundary[2], WEB_BUF_BOOST_2X)) <= 0) {
+                return webError(web, -400, "Bad upload request boundary");
+            }
+            delim = &web->rx->start[nbytes - (ssize) web->boundaryLen + 2];
+            if (delim != web->rx->start && (delim - web->rx->start < 2 || delim[-2] != '\r' || delim[-1] != '\n')) {
+                return webError(web, -400, "Bad upload request boundary");
+            }
+        } else if ((nbytes = webBufferUntil(web, web->boundary, WEB_BUF_BOOST_2X)) <= 0) {
             return webError(web, -400, "Bad upload request boundary");
         }
         webConsumeBody(web, (size_t) nbytes);
@@ -9679,11 +10485,7 @@ PUBLIC int webProcessUpload(Web *web)
             return R_ERR_CANT_WRITE;
         }
     }
-    /*
-        A framed body is drained to its end when the request completes. A body with neither a
-        Content-Length nor a Transfer-Encoding has no end to read to, so it ends at the final
-        boundary.
-     */
+    //  A body without Content-Length or Transfer-Encoding ends at the final boundary
     if (web->rxLen < 0 && !web->chunked) {
         web->rxRemaining = 0;
     }
@@ -9695,6 +10497,8 @@ static int processUploadHeaders(Web *web)
     WebUpload *upload;
     char      *content, *field, *filename, *key, *next, *rest, *value, *type;
     ssize     nbytes;
+    int       rc;
+    bool      disposition;
 
     if ((nbytes = webBufferUntil(web, "\r\n\r\n", WEB_BUF_BOOST_2X)) < 2) {
         webError(web, -400, "Bad upload headers");
@@ -9713,29 +10517,44 @@ static int processUploadHeaders(Web *web)
     rFree(web->uploadName);
     web->uploadName = 0;
     filename = type = 0;
+    disposition = 0;
 
-    /* Allocate each upload only after its complete part header. Require CRLF and reject bare CR/LF. */
+    //  Allocate each upload only after its complete part header. Require CRLF and reject bare CR/LF.
     for (key = content; key && *key; key = next) {
         if ((next = strstr(key, "\r\n")) != 0) {
             *next = '\0';
             next += 2;
         }
-        if (strpbrk(key, "\r\n")) {
+        //  A line without a colon is not a header. This also stops a header block running into the next part.
+        if (strpbrk(key, "\r\n") || !schr(key, ':')) {
+            webError(web, -400, "Bad upload headers");
+            return R_ERR_BAD_REQUEST;
+        }
+        //  A delimiter line is never a header, even when the boundary contains a colon
+        if (sncmp(key, &web->boundary[2], web->boundaryLen - 2) == 0) {
             webError(web, -400, "Bad upload headers");
             return R_ERR_BAD_REQUEST;
         }
         ssplit(key, ": ", &rest);
         if (scaselessmatch(key, "Content-Disposition")) {
-            for (field = rest; field && stok(field, ";", &rest); ) {
-                field = strim(field, " ", R_TRIM_BOTH);
-                field = ssplit(field, "=", &value);
-                value = strim(value, "\"", R_TRIM_BOTH);
-
-                if (scaselessmatch(field, "form-data")) {
+            //  Every parser must see the same part: refuse a repeated header or parameter rather than pick one
+            if (disposition) {
+                webError(web, -400, "Bad upload headers. Multiple Content-Disposition headers in one part");
+                return R_ERR_BAD_REQUEST;
+            }
+            disposition = 1;
+            while ((rc = nextParam(&rest, &field, &value)) > 0) {
+                if (scaselessmatch(field, "form-data") && !value) {
                     // Nothing to do
 
+                } else if (!value) {
+                    continue;
+
                 } else if (scaselessmatch(field, "name")) {
-                    rFree(web->uploadName);
+                    if (web->uploadName) {
+                        webError(web, -400, "Bad upload headers. Multiple names in one part");
+                        return R_ERR_BAD_REQUEST;
+                    }
                     web->uploadName = sclone(value);
 
                 } else if (scaselessmatch(field, "filename")) {
@@ -9745,9 +10564,16 @@ static int processUploadHeaders(Web *web)
                     }
                     filename = value;
                 }
-                field = rest;
+            }
+            if (rc < 0) {
+                webError(web, -400, "Bad upload headers. Bad Content-Disposition parameter");
+                return R_ERR_BAD_REQUEST;
             }
         } else if (scaselessmatch(key, "Content-Type")) {
+            if (type) {
+                webError(web, -400, "Bad upload headers. Multiple Content-Type headers in one part");
+                return R_ERR_BAD_REQUEST;
+            }
             type = strim(rest, " ", R_TRIM_BOTH);
         }
     }
@@ -9760,10 +10586,7 @@ static int processUploadHeaders(Web *web)
             return R_ERR_CANT_COMPLETE;
         }
         upload->contentType = type ? sclone(type) : 0;
-        /*
-            Keep every upload in an ownership list; duplicate names retain last-wins hash lookup without orphaning
-            earlier files.
-         */
+        //  The list owns every upload so a duplicate name (last wins in the hash) orphans nothing
         rAddItem(web->uploadList, upload);
         rAddName(web->uploads, upload->name, upload, 0);
         web->upload = upload;
@@ -9794,39 +10617,31 @@ static int processUploadData(Web *web)
         }
         if (upload && upload->fd >= 0) {
             /*
-                If webBufferUntil returned 0 (short), then a complete boundary was not seen. In this case,
-                write the data and continue but preserve a possible partial boundary with \r\n delimiter.
+                If webBufferUntil returned 0 (short), then a complete delimiter was not seen. In this case,
+                write the data and continue but preserve a possible partial delimiter.
              */
             if (nbytes) {
-                /*
-                    Extract the data before the \r\n delimiter and boundary. Do the subtraction in
-                    signed space and clamp at zero BEFORE casting to size_t: casting nbytes to size_t
-                    first makes `(size_t) nbytes - boundaryLen - 2` underflow to a huge value when a
-                    boundary matches with fewer than boundaryLen + 2 preceding bytes, which the
-                    maxUpload guard below then wraps past, driving an out-of-bounds read in write().
-                 */
-                len = (size_t) max(0, nbytes - (ssize) web->boundaryLen - 2);
+                //  Data before the delimiter. Subtract in signed space and clamp before the cast to avoid underflow.
+                len = (size_t) max(0, nbytes - (ssize) web->boundaryLen);
             } else {
-                /*
-                    Not a complete boundary, so preserve a possible partial boundary.
-                 */
+                //  Preserve a possible partial boundary
                 len = getUploadDataLength(web);
             }
             if (len > 0) {
-                /* Check total bytes across all files, including requests without a declared length. */
+                //  Check total bytes across all files, including requests without a declared length
                 if ((web->uploadSize + len) > (size_t) web->host->maxUpload) {
                     if (upload->fd >= 0) {
                         close(upload->fd);
                         upload->fd = -1;
                     }
-                    return webError(web, 413, "Uploaded files exceed maximum %d", web->host->maxUpload);
+                    return webError(web, -413, "Uploaded files exceed maximum %d", web->host->maxUpload);
                 }
                 if ((written = write(upload->fd, buf->start, (uint) len)) != (ssize) len) {
                     if (upload->fd >= 0) {
                         close(upload->fd);
                         upload->fd = -1;
                     }
-                    return webError(web, 500, "Cannot write uploaded file");
+                    return webError(web, -500, "Cannot write uploaded file");
                 }
                 webConsumeBody(web, len);
                 upload->size += (size_t) written;
@@ -9838,32 +10653,32 @@ static int processUploadData(Web *web)
 
         } else {
             if (nbytes == 0) {
-                return webError(web, 414, "Uploaded form header is too big");
+                return webError(web, -413, "Upload form field is too big");
             }
-            //  Strip \r\n. Keep boundary in data to be consumed by webProcessUpload.
-            nbytes -= (ssize) web->boundaryLen;
-            //  The value and its CRLF. An empty value is legal: browsers send empty fields.
-            if (nbytes < 2) {
+            //  The value precedes the delimiter, which stays to be consumed by webProcessUpload.
+            len = (size_t) nbytes - web->boundaryLen;
+            //  Form fields are held in memory like a url-encoded body, so they share its limit. Empty values are legal.
+            web->uploadFieldSize += len;
+            if (web->uploadFieldSize > (size_t) web->host->maxBody) {
+                return webError(web, -413, "Upload form fields exceed maximum %d", web->host->maxBody);
+            }
+            //  RFC 7578 4.5: a field value is raw octets, never percent-encoded. Variables are C strings.
+            if (memchr(buf->start, '\0', len)) {
                 return webError(web, -400, "Bad upload form data");
             }
-            buf->start[nbytes - 2] = '\0';
-            data = webDecode(buf->start);
+            data = snclone(buf->start, len);
             if (webAddRequestVar(web, web->vars, web->uploadName, data) < 0) {
+                rFree(data);
                 return R_ERR_BAD_REQUEST;
             }
             if (web->host->flags & WEB_SHOW_REQ_HEADERS) {
                 rLog("raw", "web", "Upload Form Field <<<<\n\n%s = %s\n", web->uploadName, data);
             }
-            webConsumeBody(web, (size_t) nbytes);
+            rFree(data);
+            webConsumeBody(web, len);
         }
         if (nbytes == 0 && len == 0) {
-            /*
-                No complete boundary was seen and no data could be written, so this pass consumed
-                nothing. That is normal while a partial boundary waits for more bytes, but only if
-                more bytes are arriving: webBufferUntil returns zero without reading once the
-                buffered body reaches its scan limit, so a loop that sees the same amount of data
-                twice will never progress and must stop rather than spin the fiber.
-             */
+            //  Nothing consumed. Stop if no more data arrived, else the loop would spin at the scan limit.
             buffered = webBufferedBody(web);
             if (buffered == prior) {
                 return webError(web, -400, "Upload is not making progress");
@@ -9890,18 +10705,14 @@ static size_t getUploadDataLength(Web *web)
 
     start = web->rx->start;
     end = &start[webBufferedBody(web)];
-    from = max(start, end - (ssize) web->boundaryLen - 2);
+    from = max(start, end - (ssize) web->boundaryLen);
 
-    /*
-        Check if the first character of the boundary "-" is found at the end of the body data
-        Start search at the end of the data, less the boundary length and \r\n delimiter
-     */
+    //  Keep back a possible partial delimiter: search the tail for its first character
     if ((cp = memchr(from, web->boundary[0], (size_t) (end - from))) != NULL) {
-        //  Signed before clamping - max(0, <unsigned>) cannot clamp a value that already wrapped
-        avail = (ssize) (cp - start) - 2;
-        return avail > 0 ? (size_t) avail : 0;
+        avail = (ssize) (cp - start);
+    } else {
+        avail = (ssize) (end - start);
     }
-    avail = (ssize) (end - start) - 2;
     return avail > 0 ? (size_t) avail : 0;
 }
 #endif /* ME_WEB_UPLOAD */
@@ -10027,12 +10838,7 @@ PUBLIC char *webHttpDate(time_t when)
         return 0;
     }
 #endif
-    /*
-        Do not use strftime here. Its %a and %b are locale-dependent, and an embedding application
-        that calls setlocale - a reasonable thing to do for a localised device UI - would silently
-        change the wire format. RFC 9110 5.6.7 fixes HTTP-date to these English abbreviations
-        regardless of locale.
-     */
+    //  Not strftime: %a and %b are locale-dependent, and RFC 9110 5.6.7 requires English abbreviations
     if (tm.tm_wday < 0 || tm.tm_wday > 6 || tm.tm_mon < 0 || tm.tm_mon > 11) {
         return 0;
     }
@@ -10051,13 +10857,8 @@ PUBLIC cchar *webGetDocs(WebHost *host)
     URL encoding decode
  */
 /*
-    Percent-decode in place.
-
-    "plusAsSpace" selects the form. RFC 3986 3.3 makes "+" a literal character in a path; the
-    plus-means-space rule belongs only to application/x-www-form-urlencoded, that is to query
-    strings and form bodies. Decoding a path with that rule aliases two spellings onto one file
-    - "/a+b.txt" and "/a%20b.txt" both reach "a b.txt" - which evades any route policy keyed on
-    the literal path, exactly as case-variance did.
+    Percent-decode in place. "plusAsSpace" decodes "+" as a space, for query strings and form bodies only.
+    In a path "+" is literal (RFC 3986 3.3); otherwise two spellings would alias one file and evade routes.
  */
 static char *decode(char *str, bool plusAsSpace)
 {
@@ -10124,7 +10925,11 @@ PUBLIC char *webRedactHeaders(cchar *headers)
         redact = 0;
         nameLen = 0;
         if ((colon = memchr(line, ':', (size_t) (eol - line))) != 0) {
+            //  The dump precedes field-name validation, so match the name as a lenient peer would read it
             nameLen = (size_t) (colon - line);
+            while (nameLen > 0 && (line[nameLen - 1] == ' ' || line[nameLen - 1] == '\t')) {
+                nameLen--;
+            }
             for (i = 0; secrets[i]; i++) {
                 if (nameLen == slen(secrets[i]) && sncaselesscmp(line, secrets[i], nameLen) == 0) {
                     redact = 1;
@@ -10133,7 +10938,7 @@ PUBLIC char *webRedactHeaders(cchar *headers)
             }
         }
         if (redact) {
-            rPutBlockToBuf(buf, line, nameLen + 1);
+            rPutBlockToBuf(buf, line, (size_t) (colon - line) + 1);
             rPutStringToBuf(buf, " [redacted]");
             if (eol > line && eol[-1] == '\n') {
                 rPutStringToBuf(buf, (eol - 1 > line && eol[-2] == '\r') ? "\r\n" : "\n");
@@ -10220,12 +11025,7 @@ PUBLIC char *webParseUrl(cchar *uri,
                 *host = &tok[1];
             }
             *next++ = 0;
-            /*
-                The literal is terminated at its "]". Whatever follows is the ":port" and "/path",
-                which the shared block below parses exactly as it does for a named host. Falling
-                straight through to the path assignment instead left the port unset and glued the
-                ":port" onto the front of the path.
-             */
+            //  The literal ends at "]". Any ":port" and "/path" are parsed below as for a named host.
             tok = next;
             hasAuthority = 1;
 
@@ -10321,6 +11121,56 @@ static bool needsNormalization(cchar *path)
         }
     }
     return false;
+}
+
+/*
+    Win32 resolves these names to a device in every directory. open() has side effects (a serial port is taken
+    exclusively) before any regular-file check can refuse it.
+ */
+PUBLIC bool webIsDeviceName(cchar *path)
+{
+    static cchar *devices[] = { "CON", "PRN", "AUX", "NUL", 0 };
+    cchar        *seg, *end;
+    size_t       len;
+    uchar        sup;
+    int          i;
+
+    for (seg = path; seg && *seg; seg = end) {
+        while (*seg == '/' || *seg == '\\') {
+            seg++;
+        }
+        for (end = seg; *end && *end != '/' && *end != '\\'; end++) {
+        }
+        //  The device stem ends at the first "." or ":" and ignores trailing spaces
+        for (len = 0; &seg[len] < end && seg[len] != '.' && seg[len] != ':'; len++) {
+        }
+        while (len > 0 && seg[len - 1] == ' ') {
+            len--;
+        }
+        if (len == 3) {
+            for (i = 0; devices[i]; i++) {
+                if (sncaselesscmp(seg, devices[i], 3) == 0) {
+                    return 1;
+                }
+            }
+        } else if ((len == 6 && sncaselesscmp(seg, "CONIN$", 6) == 0) ||
+                   (len == 7 && sncaselesscmp(seg, "CONOUT$", 7) == 0)) {
+            return 1;
+        } else if (len >= 4 && len <= 5 && (sncaselesscmp(seg, "COM", 3) == 0 || sncaselesscmp(seg, "LPT", 3) == 0)) {
+            /*
+                COM1-9 and LPT1-9, and the superscript digits one to three, which Win32 also maps to a device:
+                as UTF-8 and as the single byte of the Windows-1252 ANSI code page the file APIs use
+             */
+            sup = (uchar) seg[len - 1];
+            if (len == 4 && ((seg[3] >= '1' && seg[3] <= '9') || sup == 0xb9 || sup == 0xb2 || sup == 0xb3)) {
+                return 1;
+            }
+            if (len == 5 && (uchar) seg[3] == 0xc2 && (sup == 0xb9 || sup == 0xb2 || sup == 0xb3)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 /*
@@ -10479,9 +11329,11 @@ PUBLIC char *webEscapeHtml(cchar *html)
 }
 
 /*
-    Uri encode by encoding special characters with hex equivalents. Return an allocated string.
+    Percent-encode the bytes of uri that are outside the URI character set. Return an allocated string.
+    keepEscapes leaves "%" alone, for text that is already encoded. escapeDelims also encodes "?" and
+    "#", for decoded text that must not start a query or a fragment.
  */
-PUBLIC char *webEncode(cchar *uri)
+static char *encodeUri(cchar *uri, bool keepEscapes, bool escapeDelims)
 {
     static cchar hexTable[] = "0123456789ABCDEF";
     uchar        c;
@@ -10493,7 +11345,9 @@ PUBLIC char *webEncode(cchar *uri)
         return NULL;
     }
     for (len = 1, ip = uri; *ip; ip++, len++) {
-        if (charMatch[(uchar) * ip] & WEB_ENCODE_URI) {
+        c = (uchar) * ip;
+        if (((charMatch[c] & WEB_ENCODE_URI) && !(keepEscapes && c == '%')) ||
+            (escapeDelims && (c == '?' || c == '#'))) {
             len += 2;
         }
     }
@@ -10503,7 +11357,8 @@ PUBLIC char *webEncode(cchar *uri)
     op = result;
 
     while ((c = (uchar) (*uri++)) != 0) {
-        if (charMatch[c] & WEB_ENCODE_URI) {
+        if (((charMatch[c] & WEB_ENCODE_URI) && !(keepEscapes && c == '%')) ||
+            (escapeDelims && (c == '?' || c == '#'))) {
             *op++ = '%';
             *op++ = hexTable[c >> 4];
             *op++ = hexTable[c & 0xf];
@@ -10516,6 +11371,47 @@ PUBLIC char *webEncode(cchar *uri)
     return result;
 }
 
+/*
+    Uri encode by encoding special characters with hex equivalents. Return an allocated string.
+ */
+PUBLIC char *webEncode(cchar *uri)
+{
+    return encodeUri(uri, 0, 0);
+}
+
+PUBLIC char *webEncodeUri(cchar *uri, bool component)
+{
+    return component ? encodeUri(uri, 0, 1) : encodeUri(uri, 1, 0);
+}
+
+/*
+    RFC 8259 4 leaves repeated member names undefined. jsonGet returns the first while most peers keep the last,
+    so a body that repeats a name in any object would be read differently by a front end and by the handler.
+ */
+static bool hasDuplicateNames(Json *json)
+{
+    RHash *names;
+    int   cid, nid;
+    bool  duplicate;
+
+    duplicate = 0;
+    for (nid = 0; nid < json->count && !duplicate; nid++) {
+        if (json->nodes[nid].type != JSON_OBJECT || json->nodes[nid].last - nid < 3) {
+            continue;
+        }
+        names = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
+        for (cid = nid + 1; cid < json->nodes[nid].last; cid = json->nodes[cid].last) {
+            if (rLookupName(names, json->nodes[cid].name)) {
+                duplicate = 1;
+                break;
+            }
+            rAddName(names, json->nodes[cid].name, (void*) 1, 0);
+        }
+        rFreeHash(names);
+    }
+    return duplicate;
+}
+
 PUBLIC Json *webParseJson(Web *web)
 {
     Json *json;
@@ -10526,19 +11422,17 @@ PUBLIC Json *webParseJson(Web *web)
         rFree(errorMsg);
         return 0;
     }
+    if (hasDuplicateNames(json)) {
+        rDebug("web", "Cannot parse json: repeated member name");
+        jsonFree(json);
+        return 0;
+    }
     return json;
 }
 
 /*
-    Define a variable supplied by the client, from a query string, a url-encoded body or a multipart
-    form field. Every producer of client variables must come through here so none can miss the count
-    cap: capping only the url-encoded parser left the multipart producer unbounded.
-
-    web.limits.vars caps the count over the query and the body together. Each jsonSet linear-scans the
-    already-parsed keys, so parsing is O(n^2) in the variable count; with only the byte limits to bound
-    it, a 100K form body of ~25k short pairs or a 20MB multipart body of ~100k form-field parts drives
-    minutes of synchronous CPU before the handler runs - a cheap, unauthenticated exhaustion vector on
-    a single-threaded runtime.
+    Define a variable supplied by the client, from a query string, a url-encoded body or a multipart form
+    field. All client variables come through here so web.limits.vars caps the total: insertion is O(n^2).
  */
 PUBLIC int webAddRequestVar(Web *web, Json *vars, cchar *name, cchar *value)
 {
@@ -10554,7 +11448,8 @@ PUBLIC int webAddRequestVar(Web *web, Json *vars, cchar *name, cchar *value)
         webError(web, 400, "Invalid request parameter name");
         return R_ERR_BAD_ARGS;
     }
-    jsonSetKey(vars, 0, name, value, 0);
+    //  Form and query values are text: "undefined", "null", "true" and "12" must not become JSON primitives
+    jsonSetKey(vars, 0, name, value, JSON_STRING);
     return 0;
 }
 
@@ -10723,6 +11618,7 @@ PUBLIC cchar *webGetQueryVar(Web *web, cchar *name, cchar *defaultValue)
 /************************************ Forwards *********************************/
 
 static cchar *getType(Web *web, int sid);
+static bool hasBadPathChar(cchar *path);
 static int parseUrl(Web *web);
 static bool valError(Web *web, Json *json, cchar *fmt, ...);
 static bool validateArray(Web *web, RBuf *buf, Json *json, int jid, int sid, int depth, cchar *tag);
@@ -10750,11 +11646,7 @@ PUBLIC bool webValidateRequest(Web *web)
         return 0;
     }
     if (web->signature < 0) {
-        /*
-            Strict mode refuses a request the signature file does not describe. That is only a
-            sensible demand of a route that asked to be validated: a route validated by default -
-            static files, endpoints outside the signature file - simply has nothing to check.
-         */
+        //  Strict mode refuses an undescribed request only on routes that explicitly asked to be validated
         if (host->strictSignatures && (web->route->validate == WEB_VALIDATE_ON ||
                                        (web->policy && web->policy->validate == WEB_VALIDATE_ON))) {
             return valError(web, NULL, "Missing request signature for request");
@@ -10763,7 +11655,11 @@ PUBLIC bool webValidateRequest(Web *web)
         return 1;
     }
     //  Optional query signature. It is checked in addition to the body, not instead of it.
-    if (web->qvars && (sid = jsonGetId(host->signatures, web->signature, "request.query")) >= 0) {
+    if ((sid = jsonGetId(host->signatures, web->signature, "request.query")) >= 0) {
+        //  A request without a query string is validated as an empty query so required fields are enforced
+        if (!web->qvars) {
+            web->qvars = jsonAlloc();
+        }
         if (!webValidateSignature(web, NULL, web->qvars, 0, sid, 0, "query")) {
             return 0;
         }
@@ -10778,6 +11674,11 @@ PUBLIC bool webValidateRequest(Web *web)
     type = getType(web, sid);
     if (smatch(type, "object") || smatch(type, "array")) {
         if (!web->vars) {
+            //  A body in a media type that is not parsed cannot be validated, so it must not pass as an empty object
+            if (web->body && rGetBufLength(web->body) > 0) {
+                webError(web, 415, "Unsupported request body type");
+                return 0;
+            }
             web->vars = jsonAlloc();
         }
         return webValidateSignature(web, NULL, web->vars, 0, sid, 0, "request");
@@ -11045,11 +11946,8 @@ static bool validateObject(Web *web, RBuf *buf, Json *json, int jid, int sid, in
                     continue;
                 }
                 /*
-                    hasWild admits properties the signature does not declare. There is no field
-                    signature to check them against, so emit the value unchanged. Passing fid (-1)
-                    on to the role, drop and type checks below would fail all of them, and the
-                    resulting rejection is what made a wildcard object unusable. The method role
-                    still gates the field, as it does for a declared field with no role of its own.
+                    hasWild admits undeclared properties: with no field signature, emit the value unchanged.
+                    The method role still gates the field.
                  */
                 if (methodRole && !webCan(web, methodRole)) {
                     omitted = omitField(buf, json, vid);
@@ -11145,11 +12043,7 @@ static bool validatePrimitive(Web *web, cchar *data, int sid, cchar *tag)
     assert(web);
     assert(tag);
 
-    /*
-        A missing signature is a server-side configuration fault, not a bad request, but it must
-        still produce a response. Returning silently left the caller to finalize a request with
-        nothing written, so the client saw the connection close with no status at all.
-     */
+    //  A missing signature is a server configuration fault, but it must still produce a response
     if (!web->host->signatures || sid < 0) {
         return valError(web, NULL, "Missing %s signature", tag);
     }
@@ -11314,6 +12208,11 @@ PUBLIC int webValidateUrl(Web *web)
         webError(web, -400, "Bad characters in URL");
         return R_ERR_BAD_ARGS;
     }
+    //  RFC 9112 3.2: a request-target carries no fragment, and a front end may keep "#" in the path
+    if (schr(web->url, '#')) {
+        webError(web, -400, "Fragment in request target");
+        return R_ERR_BAD_ARGS;
+    }
     if (parseUrl(web) < 0) {
         //  Already set error
         return R_ERR_BAD_ARGS;
@@ -11331,25 +12230,25 @@ static int parseUrl(Web *web)
     if (web->url == 0 || *web->url == '\0') {
         return webError(web, -400, "Empty URL");
     }
-    //  Hash comes after the query
+    //  Split at the first "?" only: a tokenizer skips a leading delimiter
     path = web->url;
-    stok(path, "#", &web->hash);
-    stok(path, "?", &web->query);
-
+    if ((tok = schr(path, '?')) != 0) {
+        *tok++ = '\0';
+        web->query = tok;
+    }
+    /*
+        RFC 9112 3.2: only origin-form reaches routing, plus "*" for OPTIONS. A relative path would miss every
+        absolute route pattern yet still resolve under the document root.
+     */
+    if (*path != '/' && !(web->options && smatch(path, "*"))) {
+        return webError(web, -400, "Bad request target");
+    }
     //  Query is decoded when parsed in webParseQuery and webParseEncoded
     webDecodePath(path);
-    webDecode(web->hash);
 
-    /*
-        webValidatePath allow-lists the encoded URL, so a control byte can only arrive
-        percent-encoded and only shows itself here. One in the path reaches the file system and
-        every log line that names the request, where a decoded newline splits the entry and lets
-        a request forge a log record. Refuse the whole range; a path never legitimately holds one.
-     */
-    for (tok = path; *tok; tok++) {
-        if ((uchar) * tok < 0x20 || *tok == 0x7f) {
-            return webError(web, -400, "Bad characters in URL");
-        }
+    //  Refuse decoded control bytes: they reach the file system and can forge log records
+    if (hasBadPathChar(path)) {
+        return webError(web, -400, "Bad characters in URL");
     }
 
     /*
@@ -11365,6 +12264,34 @@ static int parseUrl(Web *web)
     delim = strrchr(web->path, '/');
     if ((tok = strrchr(delim ? delim + 1 : web->path, '.')) != 0 && tok[1]) {
         web->ext = tok;
+    }
+    return 0;
+}
+
+/*
+    Test a decoded path for a byte that reaches the file system as something other than part of a name.
+ */
+static bool hasBadPathChar(cchar *path)
+{
+    cchar *cp;
+
+    for (cp = path; *cp; cp++) {
+        if ((uchar) *cp < 0x20 || *cp == 0x7f) {
+            return 1;
+        }
+        //  A decoded backslash is a separator to Win32, which normalization and routing do not see
+        if (*cp == '\\') {
+            return 1;
+        }
+#if ME_WIN_LIKE
+        /*
+            Win32 opens "name:stream" as an alternate data stream of name. Deny patterns and routes match
+            the whole segment, so a stream of a denied file would not be refused.
+         */
+        if (*cp == ':') {
+            return 1;
+        }
+#endif
     }
     return 0;
 }

@@ -227,6 +227,55 @@ static void testDefaultValues()
     dbClose(db);
 }
 
+/*
+    dbSetField validates and maps the value as dbUpdate does
+ */
+static void testSetFieldValidation()
+{
+    Db          *db;
+    CDbItem     *item;
+
+    db = dbOpen("./db/data-types-setfield.db", "./schema.json", DB_OPEN_RESET);
+    tnotnull(db);
+
+    item = dbCreate(db, "Port", DB_PROPS("id", "p1", "name", "eth0"), NULL);
+    tnotnull(item);
+
+    //  Bad boolean, number and an undeclared field are rejected
+    tnull(dbSetField(db, "Port", "enable", "maybe", DB_PROPS("id", "p1"), NULL));
+    tnull(dbSetField(db, "Port", "speed", "fast", DB_PROPS("id", "p1"), NULL));
+    tnull(dbSetField(db, "Port", "undeclared", "x", DB_PROPS("id", "p1"), NULL));
+    tnull(dbSetField(db, "Port", "name.nested", "x", DB_PROPS("id", "p1"), NULL));
+    tnull(dbSetField(db, "Port", "undeclared", NULL, DB_PROPS("id", "p1"), NULL));
+    item = dbGet(db, "Port", DB_PROPS("id", "p1"), NULL);
+    tnotnull(item);
+    tnull(dbField(item, "undeclared"));
+    tmatch(dbField(item, "name"), "eth0");
+    teqll(dbFieldNumber(item, "speed"), 1000);
+
+    //  Valid values are mapped to their stored type
+    item = dbSetField(db, "Port", "enable", "0", DB_PROPS("id", "p1"), NULL);
+    tnotnull(item);
+    tfalse(dbFieldBool(item, "enable"));
+    tcontains(dbString(item, 0), "enable:false");
+    item = dbSetNum(db, "Port", "speed", 25, DB_PROPS("id", "p1"), NULL);
+    tnotnull(item);
+    teqll(dbFieldNumber(item, "speed"), 25);
+    item = dbSetField(db, "Port", "name", "42", DB_PROPS("id", "p1"), NULL);
+    tnotnull(item);
+    tcontains(dbString(item, 0), "name:'42'");
+
+    //  A date is validated and stored in canonical form
+    item = dbCreate(db, "Event", DB_PROPS("id", "e1", "message", "m", "source", "s", "severity", "info",
+                                          "subject", "x"), NULL);
+    tnotnull(item);
+    tnull(dbSetField(db, "Event", "expires", "not-a-date", DB_PROPS("id", "e1"), NULL));
+    item = dbSetField(db, "Event", "expires", "2099-01-01T00:00:00Z", DB_PROPS("id", "e1"), NULL);
+    tnotnull(item);
+    tmatch(dbField(item, "expires"), "2099-01-01T00:00:00.000Z");
+    dbClose(db);
+}
+
 int main(void)
 {
     rInit(0, 0);
@@ -237,6 +286,7 @@ int main(void)
     testDateFields();
     testStringFields();
     testDefaultValues();
+    testSetFieldValidation();
 
     rTerm();
 }

@@ -17,6 +17,11 @@
                     sources: 'all,!mbedtls',
                     show: '',
                 },
+                //  Development credentials; provision a separate pair for production.
+                tls: {
+                    certificate: '@certs/test.crt',
+                    key: '@certs/test.key',
+                },
             },
             prod: {
                 directories: {
@@ -38,12 +43,10 @@
         reprovision: 5,
         _fiberStack: '64k',
         /*
-            fibers - the ceiling on concurrently serviced connections, and the one that actually
-            binds. The web server holds one fiber per connection for the whole request, so this is
-            the real limit, not web.limits.connections. Left unset it is derived from
-            web.limits.connections with headroom for the agent's background work, which is what you
-            want. Set it only to cap a constrained device, and expect fewer connections than
-            web.limits.connections advertises if you set it lower.
+            fibers: the real ceiling on concurrent connections, as each connection holds a fiber for
+            the whole request. When unset, it is derived from web.limits.connections plus headroom for
+            background work. Set it only to cap a constrained device: lower than web.limits.connections
+            means fewer connections than that limit advertises.
          */
         _fibers: 108,
     },
@@ -80,8 +83,6 @@
     },
     tls: {
         authority: '@certs/roots.crt',
-        certificate: '@certs/test.crt',
-        key: '@certs/test.key',
     },
     update: {
         enable: true,

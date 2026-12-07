@@ -798,7 +798,7 @@ PUBLIC bool cryptMatchHmacSha256(cuchar hmac1[CRYPT_HMAC_SHA256_SIZE], cuchar hm
     @description The Blowfish key schedule initializes (BF_ROUNDS + 2) = 18 P-array entries from four
         key bytes each, so it consumes exactly 72 bytes. Key material beyond that offset is never read.
         A longer key is therefore silently truncated, and two keys sharing their first 72 bytes produce
-        the same hash - which for a key of the form "salt:username:realm:password" means a sufficiently
+        the same hash, which for a key of the form "salt:username:realm:password" means a sufficiently
         long identity displaces the password entirely and every password verifies.
         \n\n
         cryptEncodePassword refuses a key longer than this rather than truncating it.
@@ -899,7 +899,7 @@ PUBLIC int cryptGenKey(RKey *skey);
 PUBLIC int cryptGetPubKey(RKey *skey, uchar *buf, size_t bufsize);
 PUBLIC int cryptLoadPubKey(RKey *skey, uchar *buf, size_t bufsize);
 PUBLIC RKey *cryptParsePubKey(RKey *skey, cchar *buf, size_t buflen);
-PUBLIC int cryptSign(RKey *skey, uchar *sum, size_t sumsize);
+PUBLIC ssize cryptSign(RKey *skey, uchar *sum, size_t sumsize, uchar *signature, size_t sigsize);
 PUBLIC int cryptVerify(RKey *skey, uchar *sum, size_t sumsize, uchar *signature, size_t siglen);
 #endif
 
@@ -920,9 +920,9 @@ PUBLIC char *cryptID(size_t size);
     Compare two strings in constant time.
     @description Compare two strings using constant-time comparison to prevent timing attacks.
         Both strings must be the same length. Use for comparing sensitive data like passwords or tokens.
-    @param a First string to compare. Must not be NULL.
-    @param b Second string to compare. Must not be NULL.
-    @return True if the strings match, false otherwise.
+    @param a First string to compare.
+    @param b Second string to compare.
+    @return True if the strings match, false otherwise. Returns false if either string is NULL.
     @stability Evolving
     @see cryptCheckPassword
  */

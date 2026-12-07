@@ -2,14 +2,7 @@
 #
 #   range-ifrange-leak.tst.sh - An If-Range mismatch must free the range list, not unlink it
 #
-#   RFC 7233 section 3.2 says a non-matching If-Range makes the server ignore the Range header and
-#   serve the whole representation. pickRanges implemented "ignore" by setting web->ranges to NULL,
-#   which orphaned every WebRange the request had allocated: webFreeRanges is the list's only owner
-#   and by then had nothing to walk. Up to sixteen nodes per request, from two headers on a plain
-#   GET of any file the server will serve.
-#
-#   The response is a correct 200 with the full body either way, so the growth is the only
-#   observable. The control - the same Range header with no If-Range - never leaked.
+#   The response is a correct 200 either way, so this measures resident size growth.
 #
 
 set -u
@@ -21,25 +14,7 @@ CONNECTIONS=24
 THRESHOLD_KB=3000
 BATCH=tmp/range-ifrange.req
 
-case "$(uname -s)" in
-Darwin|Linux) ;;
-*)  echo "SKIP: resident size is only sampled on macOS and Linux" ; exit 77 ;;
-esac
-
-# Use ss when lsof is unavailable.
-if command -v lsof >/dev/null 2>&1 ; then
-    PID=$(lsof -ti tcp:${PORT} -sTCP:LISTEN 2>/dev/null | head -1)
-else
-    PID=$(ss -Hltnp "sport = :${PORT}" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
-fi
-if [ -z "$PID" ] ; then
-    echo "✗ cannot find the server listening on ${PORT}"
-    exit 1
-fi
-
-rss() {
-    ps -o rss= -p "$PID" 2>/dev/null | tr -d ' '
-}
+. ./server-rss.sh
 
 #   Sixteen ranges, the most the parser keeps, plus an If-Range that can never match the real ETag
 awk -v count=$PER_CONNECTION 'BEGIN {

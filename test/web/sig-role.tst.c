@@ -37,7 +37,9 @@ static void testSignatureRoleIsEnforced(void)
     text = "{ api: { _meta: { role: 'admin' }, item: { request: { type: 'object', fields: {"
            " email: { type: 'string' } } } },"
            " plan: { role: 'admin', request: { type: 'object', fields: { email: { type: 'string' } } } } },"
-           " open: { item: { role: 'public', request: { type: 'object' } } } }\n";
+           " open: { item: { role: 'public', request: { type: 'object' } } },"
+           " bare: { _meta: { role: 'admin' }, roleonly: { role: 'admin' }, titled: { title: 'Titled' } },"
+           " free: { titled: { title: 'Titled' } } }\n";
     if (rWriteFile(SCHEMA, text, slen(text), 0644) < 0) {
         tfail("Cannot write the signature schema");
         return;
@@ -55,6 +57,14 @@ static void testSignatureRoleIsEnforced(void)
     teqi(status, 401, "A controller _meta.role gates its methods");
     status = post("/test/sig/open/item", "{}");
     teqi(status, 200, "A public signature is open");
+    status = post("/test/sig/bare/roleonly", "{}");
+    teqi(status, 401, "A method with only a role is gated");
+    status = post("/test/sig/bare/titled", "{}");
+    teqi(status, 401, "A method with only descriptive fields inherits the controller _meta.role");
+    status = post("/test/sig/bare/titled/extra", "{}");
+    teqi(status, 401, "Trailing segments do not bypass the controller _meta.role");
+    status = post("/test/sig/free/titled", "{}");
+    teqi(status, 200, "A method with no role under a controller with no role is open");
     stopTestHost(host);
 }
 

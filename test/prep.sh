@@ -4,7 +4,7 @@
 #
 
 #
-#   Config is in apps/unit/state/config/ with the new per-app state layout
+#   Config is in apps/unit/state/config/
 #
 UNIT_CONFIG=../apps/unit/state/config/ioto.json5
 LEGACY_CONFIG=../state/config/ioto.json5
@@ -22,10 +22,8 @@ if [ "$app" != "unit" ] ; then
     exit 1
 fi
 
-if [ ! -d certs ] ; then
-    mkdir -p certs
-    cp ../certs/*.crt certs
-    cp ../certs/*.key certs
-fi
+#   Refresh on every run so a certs upgrade reaches the tests
+mkdir -p certs
+cp ../certs/*.crt ../certs/*.key certs
 
 exit 0

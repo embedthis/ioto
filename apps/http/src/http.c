@@ -18,10 +18,8 @@ PUBLIC int ioStart(void)
         rFree(path);
     }
     /*
-        Say so rather than starting silently with a login nobody can pass. This template used to
-        seed three accounts sharing the password "demo", published in the source distribution, so a
-        device shipped from it carried a known administrative password. It now seeds none, and the
-        empty table is the expected first-run state, not an error.
+        No accounts are seeded, so an empty User table is the expected first-run state.
+        Say so rather than starting silently with a login nobody can pass.
      */
     if (!dbFindOne(ioto->db, "User", NULL, NULL)) {
         rInfo("app", "No user accounts are defined, so no login will succeed.");

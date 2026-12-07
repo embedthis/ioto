@@ -1,10 +1,8 @@
 /*
     file-errors.tst.c - PUT and DELETE failure handling in the file handler
 
-    The write paths of the file handler are where a refusal has side effects: a partial file left
-    on disk, a directory unlinked, a body limit enforced only after the bytes were stored. Each
-    failure here must answer with the documented status and leave the document root as it found
-    it. Limit cases run on an in-process host with a 1K upload limit.
+    Each failure must answer with the documented status and leave the document root unchanged.
+    Limit cases run on an in-process host with a 1K upload limit.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

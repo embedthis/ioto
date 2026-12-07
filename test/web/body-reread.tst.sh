@@ -2,15 +2,9 @@
 #
 #   body-reread.tst.sh - A second webReadBody must not re-parse and orphan the first parse
 #
-#   web->chunked is a state-machine position, not a boolean, and its terminal value WEB_CHUNK_EOF is
-#   truthy, so the "no body remains" guard fell through for a fully-read chunked request. The second
-#   call re-parsed the same body and assigned over web->vars, orphaning the whole first parse. A POST
-#   to a directory path without a trailing slash reaches it with no configuration at all: the file
-#   handler's redirect calls webReadBody again after handleRequest already has.
-#
-#   The leak is invisible in the response - the redirect is correct either way - so this measures the
-#   server's resident size across a batch of such requests. The unfixed server grows by roughly the
-#   parsed size of every body it is sent; the fixed one does not grow.
+#   A chunked POST to a directory path without a trailing slash reads the body twice (the file
+#   handler's redirect calls webReadBody again). The leak is invisible in the response, so this
+#   measures the server's resident size across a batch of such requests.
 #
 
 set -u
@@ -21,25 +15,7 @@ REQUESTS=400
 THRESHOLD_KB=3000
 BATCH=tmp/body-reread.req
 
-case "$(uname -s)" in
-Darwin|Linux) ;;
-*)  echo "SKIP: resident size is only sampled on macOS and Linux" ; exit 77 ;;
-esac
-
-# Use ss when lsof is unavailable.
-if command -v lsof >/dev/null 2>&1 ; then
-    PID=$(lsof -ti tcp:${PORT} -sTCP:LISTEN 2>/dev/null | head -1)
-else
-    PID=$(ss -Hltnp "sport = :${PORT}" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
-fi
-if [ -z "$PID" ] ; then
-    echo "✗ cannot find the server listening on ${PORT}"
-    exit 1
-fi
-
-rss() {
-    ps -o rss= -p "$PID" 2>/dev/null | tr -d ' '
-}
+. ./server-rss.sh
 
 #
 #   A pipelined batch of chunked POSTs to a directory path, which the file handler answers with a

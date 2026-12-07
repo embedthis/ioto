@@ -61,14 +61,12 @@
             // Authentication test routes
             { match: '/auth/', authType: 'digest', role: 'user', handler: 'file' },
 
-            // Action handler routes
-            { match: '/test/', handler: 'action' },
+            // Action handler routes. Multipart uploads and WebSockets are enabled per route.
+            { match: '/test/ws', handler: 'action', webSockets: true },
+            { match: '/test/', handler: 'action', upload: true },
 
             // Put files go to site/upload
             { match: '/put/', methods: ['DELETE', 'GET', 'PUT'] },
-
-            // WebSocket routes
-            // { match: '/ws/', methods: ['GET'], handler: 'action' },
 
             // Catch all for static files
             { /* Catch all */ },

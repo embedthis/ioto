@@ -191,8 +191,7 @@ static void jsonStrictOutputTest()
 
 /*
     Every document valid per RFC 7159 must parse under JSON_STRICT_PARSE, and every
-    malformed one must not. Empty containers and arrays of non-primitive elements were
-    both rejected before issue 13.
+    malformed one must not.
  */
 static void jsonStrictShapeTest()
 {

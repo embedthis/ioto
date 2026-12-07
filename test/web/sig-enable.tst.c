@@ -1,13 +1,7 @@
 /*
     sig-enable.tst.c - web.signatures.enable alone validates requests
 
-    Enabling signatures only loaded the file. Validation additionally required an undocumented
-    per-route "validate: true", defaulting to off, so a server configured exactly as the hardening
-    checklist prescribes loaded the signature file and checked nothing on the request path - no type
-    checks, no required fields, no unexpected-field rejection - with no warning that it was off.
-    Response validation was unaffected, so a smoke test of a well-formed response looked correct.
-
-    A route with no "validate" key is now validated wherever the request resolves to a signature;
+    A route with no "validate" key is validated wherever the request resolves to a signature;
     "validate: false" exempts it, and "validate: true" additionally makes strict mode refuse a
     request that resolves to no signature at all.
 

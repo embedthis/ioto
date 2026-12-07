@@ -1,12 +1,8 @@
 /*
     sig-types.tst.c - Signature validation of primitive types, field dropping and defaults
 
-    Complements sig.tst.c. These drive the signature engine over the /test/sig route, which
-    echoes the validated request back as the validated response, so a single request exercises
-    both the request and response validation paths.
-
-    The sig action fakes a 'user' identity but never authenticates, so webCan() denies every
-    non-public role. That is what makes the role-keyed "drop" cases drop.
+    /test/sig echoes the validated request as the validated response, so one request exercises both
+    paths. The sig action never authenticates, so webCan() denies every non-public role.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -102,6 +98,14 @@ static void testFieldTypes(Url *up)
 
     //  A non-numeric value in a number field is rejected
     jsonFree(invoke(up, "test_9", 400, "{flag: true, when: '2025-01-01T00:00:00Z', count: 'lots', label: 'x'}"));
+
+    //  Strings made only of number characters must still follow the number grammar
+    jsonFree(invoke(up, "test_9", 400, "{flag: true, when: '2025-01-01T00:00:00Z', count: '+-e', label: 'x'}"));
+    jsonFree(invoke(up, "test_9", 400, "{flag: true, when: '2025-01-01T00:00:00Z', count: '1-2', label: 'x'}"));
+    jsonFree(invoke(up, "test_9", 400, "{flag: true, when: '2025-01-01T00:00:00Z', count: '--', label: 'x'}"));
+    jsonFree(invoke(up, "test_9", 400, "{flag: true, when: '2025-01-01T00:00:00Z', count: '1e', label: 'x'}"));
+    jsonFree(invoke(up, "test_9", 200, "{flag: true, when: '2025-01-01T00:00:00Z', count: '1e5', label: 'x'}"));
+    jsonFree(invoke(up, "test_9", 200, "{flag: true, when: '2025-01-01T00:00:00Z', count: '-1.5', label: 'x'}"));
 }
 
 /*

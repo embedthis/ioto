@@ -80,10 +80,30 @@ end
 --  Platform flags (guarded by action to avoid toolset conflicts)
 ---------------------------------------------------------------------
 
+--
+--  Zero-initialise automatic variables, so a local read before it is assigned is a deterministic
+--  zero or NULL instead of a previous request's stack contents. gcc 12 and clang 16 accept it and
+--  older cross-compilers reject it, so the generated makefile probes the compiler it builds with,
+--  once on first use (after the configuration has chosen CC), and passes the flag only if accepted.
+--
+--  Xcode bundles a clang that accepts it, so the Xcode projects define it unconditionally.
+--
+if _ACTION == "xcode4" then
+    xcodebuildsettings { IOTO_AUTO_VAR_INIT = "-ftrivial-auto-var-init=zero" }
+elseif not isVS then
+    makesettings {
+        "IOTO_AUTO_VAR_INIT = $(eval IOTO_AUTO_VAR_INIT := $$(shell $$(CC) -Werror -ftrivial-auto-var-init=zero -E -x c /dev/null >/dev/null 2>&1 && echo -ftrivial-auto-var-init=zero))$(IOTO_AUTO_VAR_INIT)",
+    }
+end
+
 if isVS then
     filter "platforms:windows"
         system  "windows"
         toolset "msc"
+        --  Control Flow Guard: compiled into every object, enforced by the executable's link
+        buildoptions { "/guard:cf" }
+        --  /ZI (edit and continue) is incompatible with /guard:cf, so debug builds use /Zi
+        editandcontinue "Off"
         disablewarnings {
             "4127",     -- conditional expression is constant
             "4152",     -- function/data pointer conversion
@@ -91,6 +111,13 @@ if isVS then
             "4456",     -- declaration hides previous local declaration
             "4459",     -- declaration hides global declaration
         }
+    --  lib.exe does not take /guard:cf, and premake passes a static library's linkoptions to it.
+    --  /CETCOMPAT opts in to CET shadow stacks: each Windows fiber (uctx CreateFiber) gets its own
+    --  shadow stack, so fiber switching is compatible. /guard:cf disables incremental linking, so
+    --  request none rather than have the linker ignore the request.
+    filter { "platforms:windows", "kind:not StaticLib" }
+        linkoptions { "/guard:cf", "/CETCOMPAT" }
+        incrementallink "Off"
     filter {}
 else
     filter "platforms:macosx"
@@ -104,6 +131,7 @@ else
             "-fstack-protector-strong",
             "-Wformat", "-Wformat-security",
             "-Wsign-compare",
+            "$(IOTO_AUTO_VAR_INIT)",
         }
         linkoptions {
             "-Wl,-no_warn_duplicate_libraries",
@@ -127,6 +155,9 @@ else
             "-Wformat", "-Wformat-security",
             "-Wsign-compare",
             "-fPIE",
+            --  Every page of a large frame is touched, so it cannot step over a guard page
+            "-fstack-clash-protection",
+            "$(IOTO_AUTO_VAR_INIT)",
         }
         linkoptions {
             "-pie",
@@ -146,6 +177,9 @@ else
             "-Wformat", "-Wformat-security",
             "-Wsign-compare",
             "-fPIE",
+            --  Every page of a large frame is touched, so it cannot step over a guard page
+            "-fstack-clash-protection",
+            "$(IOTO_AUTO_VAR_INIT)",
         }
         linkoptions {
             "-pie",

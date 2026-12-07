@@ -21,29 +21,18 @@ make-files() {
 mkdir -p tmp state site/size
 
 #
-#   The server refuses to start unless its upload directory is private: owned by the server user
-#   and writable by no one else. On a build agent a new directory is neither, so make each parent
-#   private with inheritable entries. C's _mkdir inherits the parent's ACL, so everything the
-#   server and the tests create underneath - state/uploads, .test/upload-dir-<pid> - is private
-#   too, without the C code having to know about Windows ACLs.
-#
-#   Detected with uname, not ${OS}: the test runner builds its own environment for service
-#   scripts and does not necessarily carry Windows' own variables through.
+#   The server requires a private upload directory. On Windows, make each parent private with inheritable
+#   ACL entries so everything created underneath inherits it. Detect Windows with uname: the test runner
+#   may not pass ${OS} through.
 #
 case "$(uname -s 2>/dev/null)" in
 MINGW*|MSYS*|CYGWIN*)
     SID=$(powershell -NoProfile -Command '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value' | tr -d '\r')
     #
-    #   MSYS_NO_PATHCONV, because Git Bash rewrites an argument that looks like an absolute path:
-    #   "/setowner" arrived as "C:/Program Files/Git/setowner". The switches carrying a colon
-    #   survive that heuristic; the ones without it do not.
-    #
-    #   One operation per invocation: combined with /grant, /inheritance:r was silently not
-    #   applied. And the entries to remove are explicit, not inherited - MSYS's mkdir writes a
-    #   POSIX-mode DACL of its own - so /inheritance:r has nothing to strip and they go by name.
-    #
-    #   Written to upload-acl.log because a prep script's output is not shown when it succeeds;
-    #   setup.sh prints this file if the server then refuses to start.
+    #   MSYS_NO_PATHCONV stops Git Bash rewriting switches such as "/setowner" as paths.
+    #   Run one icacls operation per invocation; combined with /grant, /inheritance:r is not applied.
+    #   MSYS mkdir writes explicit POSIX-mode entries, so they are removed by name.
+    #   Output goes to upload-acl.log, which setup.sh prints if the server refuses to start.
     #
     makePrivate() {
         win=$(cygpath -w "$1")

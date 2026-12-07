@@ -1,12 +1,7 @@
 /*
     db.json5 - The accounts the scenario groups (test/soak, test/stress, test/auth) log in with
 
-    Test material, alongside this group's ioto.json5 and web.json5. It used to live in
-    apps/unit, where it was a working credential inside a shipped application template - which is
-    a credential in every device built from that template. It is a fixture, so it belongs with the
-    fixtures. The password is FIXTURE_PASSWORD in test/utils/scenario.h and it authenticates nothing
-    outside this test run. The hashes are made by the password utility, as the documentation tells
-    integrators to make theirs:
+    Test fixture only; the password is FIXTURE_PASSWORD in scenario.h. Hashes are made with:
 
         password --cipher blowfish --realm web --password 'scenario-fixture-pw' USERNAME
  */

@@ -66,7 +66,8 @@ struct WebSocket;
         a continuation frame does not carry.
     @param webSocket WebSocket object
     @param event Event type
-    @param buf Buffer holding this frame's data. On open and close, the buffer is NULL and the length is 0.
+    @param buf Buffer holding this frame's data. On open, the buffer is NULL and the length is 0. On close, the buffer holds the 2 byte big-endian status followed
+        by the reason, is NUL terminated beyond the length, and is valid only during the callback.
     @param len Length of this frame's data
     @param arg User argument
  */

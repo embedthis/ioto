@@ -35,7 +35,8 @@ static void testUpgradeNeedsConnectionOption(void)
 
     host = startTestHost("{ web: { documents: './site/', listen: ['" ENDPOINT "'], "
                          "webSockets: { enable: true }, "
-                         "routes: [ { match: '/test/', handler: 'action' }, {} ] } }");
+                         "routes: [ { match: '/test/ws', handler: 'action', webSockets: true }, "
+                         "{ match: '/test/', handler: 'action' }, {} ] } }");
     if (!host) {
         return;
     }
@@ -59,7 +60,8 @@ static void testUnactedUpgrade(void)
 
     host = startTestHost("{ web: { documents: './site/', listen: ['" ENDPOINT "'], "
                          "webSockets: { enable: true }, "
-                         "routes: [ { match: '/test/', handler: 'action' }, {} ] } }");
+                         "routes: [ { match: '/test/ws', handler: 'action', webSockets: true }, "
+                         "{ match: '/test/', handler: 'action' }, {} ] } }");
     if (!host) {
         return;
     }

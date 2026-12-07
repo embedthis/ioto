@@ -1,12 +1,7 @@
 /*
     websocket-key.tst.c - Sec-WebSocket-Key length and charset
 
-    addHeaders concatenated the client's Sec-WebSocket-Key with the protocol GUID into a fixed
-    128-byte stack buffer. sjoinbuf refuses rather than truncates and leaves the destination
-    untouched, and the return was discarded, so a key of 128 bytes or more left the buffer never
-    written: the SHA-1 then ran over uninitialised stack - past the end of the buffer when the stale
-    bytes held no NUL - and its digest was base64-encoded into Sec-WebSocket-Accept, which made the
-    accept token both an oracle over the stack and identical for every over-long key.
+    Only a key of exactly 24 base64 characters is accepted.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

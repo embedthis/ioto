@@ -34,13 +34,13 @@
 #define BOUNDARY_LEN    (32 * 1024)
 #define REQUESTS        400
 
-//  Unfixed, the boundaries alone leak REQUESTS * BOUNDARY_LEN (12.5 MB)
+//  A leak would be REQUESTS * BOUNDARY_LEN (12.5 MB)
 #define THRESHOLD       (4 * 1024 * 1024)
 
 #define CONFIG                                                              \
     "{web: {documents: './site', listen: ['" ENDPOINT "'],"                 \
     " limits: {header: '512K', body: '1MB'},"                               \
-    " routes: [{match: '/test/', handler: 'action'}, {}]}}"
+    " routes: [{match: '/test/', handler: 'action', upload: true}, {}]}}"
 
 /************************************ Code ************************************/
 

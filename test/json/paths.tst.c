@@ -98,7 +98,7 @@ static void jsonSetPathTest()
 }
 
 /*
-    Whatever key jsonSet accepted must read back through jsonGet. Issues 17, 18, 19.
+    Whatever key jsonSet accepted must read back through jsonGet.
  */
 static void jsonSetGetAgreeTest()
 {
@@ -153,17 +153,14 @@ static void jsonSparseArrayTest()
     rFree(s);
     jsonFree(json);
 
-    //  An index that cannot be filled is rejected rather than appended, so that
-    //  jsonGet -- which can never resolve an index past the element count -- agrees
+    //  An index that cannot be filled is rejected rather than appended, so jsonGet agrees
     json = parse("{arr: ['one','two']}");
     ttrue(jsonSet(json, 0, "arr[99999999]", "V", JSON_STRING) < 0);
     ttrue(jsonSet(json, 0, "arr[044444444444444444444444444]", "V", JSON_STRING) < 0);
     ttrue(jsonGetLength(json, 0, "arr") == 2);
     jsonFree(json);
 
-    //  A large gap is filled in one insert, not one per element. The per-element
-    //  loop was quadratic -- arr[99999] took 5.1 seconds -- and could stop part way
-    //  on hitting the node limit while still reporting success.
+    //  A large gap is filled in one insert, and fails whole rather than part way at the node limit
     json = parse("{arr: []}");
     ttrue(jsonSet(json, 0, "arr[10000]", "V", JSON_STRING) >= 0);
     ttrue(jsonGetLength(json, 0, "arr") == 10001);

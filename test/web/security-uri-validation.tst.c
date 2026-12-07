@@ -233,11 +233,9 @@ static void testFragmentIdentifiers(void)
 
     up = urlAlloc(0);
 
-    // Test 1: URI with fragment (#anchor)
-    // Note: Fragments should not be sent to server (client-side only)
+    // Test 1: URI with fragment (#anchor). The client keeps the fragment and sends only the path.
     status = urlFetch(up, "GET", SFMT(url, "%s/index.html#section", HTTP), NULL, 0, NULL);
-    // Fragment handling depends on URL client
-    ttrue(status == 200 || status == 404 || status < 0);
+    teqi(status, 200, "A client fragment is not sent");
 
     // Test 2: Encoded hash in path (%23)
     urlClose(up);

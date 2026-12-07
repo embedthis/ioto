@@ -97,10 +97,8 @@ extern "C" {
     #define ME_WEB_UPLOAD   1                       /**< Enable file upload functionality */
 #endif
 /*
-    Whether the file handler can serve PUT and DELETE. Mutations require descriptor-relative
-    operations, so that holding the validated parent prevents a replaced symlink from redirecting a
-    later create, rename or unlink. A platform without those primitives fails closed with 405 rather
-    than falling back to path-based writes, so callers and tests must be able to ask.
+    Whether the file handler can serve PUT and DELETE. Mutations need descriptor-relative operations to resist
+    symlink swaps. Without them, PUT and DELETE fail closed with 405.
  */
 #ifndef ME_WEB_MUTATIONS
     #if ME_UNIX_LIKE && defined(O_NOFOLLOW) && defined(O_DIRECTORY) && defined(AT_SYMLINK_NOFOLLOW)
@@ -252,7 +250,14 @@ struct WebUser;
 
 #if ME_WEB_HTTP_AUTH && ME_WEB_AUTH_DIGEST
 #ifndef WEB_DIGEST_USERS
-    #define WEB_DIGEST_USERS 10 /**< Each user may hold at most 1/WEB_DIGEST_USERS of the digest nonce table */
+    /**
+        Once the digest nonce table (web.limits.digest) is half full, each user may hold at most
+        1/WEB_DIGEST_USERS of it. An entry is held for web.timeouts.digest after a nonce's first use, so under
+        load a client taking a fresh nonce per request is limited to limits.digest / WEB_DIGEST_USERS requests
+        per timeouts.digest (100 per minute by default). Clients that reuse a nonce with an increasing nonce
+        count are not limited.
+     */
+    #define WEB_DIGEST_USERS 10
 #endif
 
 /**
@@ -329,6 +334,7 @@ typedef struct WebRoute {
     cchar *match;                       /**< Matching URI path pattern */
     bool compressed : 1;                /**< Serve pre-compressed files (.gz, .br) */
     bool exact : 1;                     /**< Segment match (no trailing "/"): the path and its subtree */
+    bool freeMatch : 1;                 /**< The match was rewritten to canonical form and is owned by the route */
     int validate;                       /**< Validate requests: WEB_VALIDATE_* */
     bool xsrf : 1;                      /**< Use XSRF tokens */
     RHash *methods;                     /**< HTTP methods verbs */
@@ -341,6 +347,9 @@ typedef struct WebRoute {
     cchar *redirect;                    /**< Redirection */
     cchar *trim;                        /**< Portion to trim from path */
     bool stream;                        /**< Stream request body */
+    bool webSockets;                    /**< Route endpoints speak WebSocket: a GET handshake switches protocols */
+    bool upload;                        /**< Accept multipart/form-data uploads (route opt-in) */
+    bool crossSite;                     /**< Accept unsafe methods from pages of other sites (route opt-in) */
 
     //  Client-side cache control configuration (opt-in via configuration)
     int cacheMaxAge;                    /**< Client cache max-age in seconds (0 = no max-age) */
@@ -442,6 +451,7 @@ typedef struct WebHost {
     cchar *name;                /**< Host name for canonical redirects and URL generation */
     cchar *index;               /**< Default index file (e.g., "index.html") for directory requests */
     cchar *sameSite;            /**< SameSite cookie attribute ("strict", "lax", or "none") */
+    int secureCookie;           /**< Secure cookie attribute: 0 auto (TLS socket), 1 always, -1 never */
     cchar *sessionCookie;       /**< Cookie name used for session state storage */
     char *docs;                 /**< Document root directory path for serving static files */
     char *canonicalDocs;        /**< Canonical (realpath) document root used for containment checks */
@@ -454,26 +464,31 @@ typedef struct WebHost {
     Ticks receiveTimeout;       /**< Maximum time to receive a buffered request body (ticks) */
     Ticks requestTimeout;       /**< Maximum time for complete request processing (ticks) */
     Ticks sessionTimeout;       /**< Maximum inactivity before a session expires (ticks) */
+    Ticks sessionLifetime;      /**< Maximum age of a session regardless of activity (ticks) */
     int connections;            /**< Current count of active client connections */
+    int idleConnections;        /**< Connections idle between keep-alive requests, holding no fiber */
+    RHash *clientConnections;   /**< Admitted connections indexed by client key (webGetAddressKey) */
     int64 connSequence;         /**< Connection sequence number for per-host connection tracking */
 
     RHash *authFailures;        /**< Authentication failure counts indexed by client IP address */
     Ticks failurePeriod;        /**< Period over which authentication failures are counted (ticks) */
     int maxFailures;            /**< Authentication failures per client per period before refusing (0 for no limit) */
+    Ticks overflowStart;        /**< When the failure table first evicted a live record in the current period */
+    int overflowFailures;       /**< Failures of evicted records in that period, shared by every untracked address */
+
+    //  Stored password format, used by application logins and HTTP authentication
+    cchar *realm;               /**< Authentication realm (default: host name) */
+    cchar *algorithm;           /**< Password hash and Digest algorithm: "MD5" or "SHA-256" */
+    char *decoyPassword;        /**< Bcrypt hash webCheckPassword verifies to pad every check to the same cost */
+    int64 decoyRounds;          /**< Bcrypt cost of decoyPassword: the highest of any stored user */
 
 #if ME_WEB_HTTP_AUTH
     //  HTTP authentication configuration (Basic/Digest protocols)
-    cchar *realm;               /**< Authentication realm (default: host name) */
     cchar *authType;            /**< Challenge type for webHttpAuthenticate when a route sets no authType (web.auth.authType, default "basic"). Does not enable HTTP auth: only a route with its own authType requires it */
-    cchar *algorithm;           /**< Digest algorithm: "MD5" or "SHA-256" */
-    char *secret;               /**< Random master secret for nonce generation */
+    char *secret;               /**< Nonce MAC key: per-process random value joined with web.auth.secret */
     int digestTimeout;          /**< Digest nonce time-to-live (seconds) */
     bool requireTlsForBasic : 1;/**< Require TLS for Basic authentication */
     char *opaque;               /**< Digest opaque value emitted in challenges */
-    char *decoyPassword;        /**< Fixed bcrypt hash webCheckPassword verifies for an unknown user */
-#if ME_WEB_AUTH_BASIC
-    WebUser dummyUser;          /**< Fixed credentials verified for an unknown username to equalize Basic auth timing */
-#endif
 #if ME_WEB_AUTH_DIGEST
     char *dummyDigestPassword;  /**< Fixed hash-format password used to equalize Digest auth timing for an unknown
                                    username */
@@ -492,6 +507,7 @@ typedef struct WebHost {
 
     uchar etagSalt[16];         /**< Random salt hashed into file ETags so they do not disclose inodes */
     int hosts;                  /**< JSON id of web.hosts, the accepted Host names, or -1 to accept any */
+    int proxies;                /**< JSON id of web.proxies, trusted reverse proxy addresses, or -1 for none */
     RList *deny;                /**< Filename glob patterns never served, whatever the route */
 
     //  Security and resource limits
@@ -499,9 +515,11 @@ typedef struct WebHost {
     int maxDigest;              /**< Maximum digest nonces for replay protection */
     int maxHeader;              /**< Maximum HTTP header size in bytes */
     int maxConnections;         /**< Maximum number of simultaneous connections */
+    int maxClientConnections;   /**< Maximum simultaneous connections per client (0 for no limit) */
     int maxBody;                /**< Maximum HTTP request body size in bytes */
     int maxRequests;            /**< Maximum number of requests per keep-alive connection */
     int maxSessions;            /**< Maximum number of concurrent user sessions */
+    int maxUserSessions;        /**< Maximum number of concurrent sessions logged in as one user */
     int maxUpload;              /**< Maximum file upload size in bytes */
     int maxUploads;             /**< Maximum number of files per upload request */
     int maxVars;                /**< Maximum number of request query and form variables */
@@ -511,7 +529,7 @@ typedef struct WebHost {
     int webSocketsOrigins;      /**< JSON id of web.webSockets.origins, or -1 for same-origin only */
     int webSocketsMaxMessage;   /**< Maximum WebSocket message size in bytes */
     int webSocketsMaxFrame;     /**< Maximum WebSocket frame size in bytes */
-    int webSocketsPingPeriod;   /**< WebSocket ping period in milliseconds */
+    Ticks webSocketsPingPeriod; /**< WebSocket ping period in Ticks (web.webSockets.ping), 0 for none */
     bool webSocketsValidateUTF; /**< Validate UTF-8 encoding in WebSocket text frames */
     bool webSocketsEnable;      /**< Enable WebSocket protocol support */
 #endif /* ME_COM_WEBSOCK */
@@ -714,6 +732,7 @@ typedef struct Web {
     uint chunkedTx : 1;         /**< Response body is framed with chunked transfer encoding */
     uint authenticated : 1;     /**< User authenticated and roleId defined */
     uint authChecked : 1;       /**< Authentication has been checked */
+    uint httpAuthenticated : 1; /**< HTTP Basic or Digest credentials verified for this request */
     uint bodyRead : 1;          /**< The request body has been read and parsed */
     uint buffering : 1;         /**< The response body is being buffered (see webBuffer) */
     uint freeing : 1;           /**< webFree is in progress: a nested call returns */
@@ -723,6 +742,7 @@ typedef struct Web {
     uint finalized : 1;         /**< The response has been finalized */
     uint formBody : 1;          /**< Is the current request a POSTed form */
     uint http10 : 1;            /**< Is the current request a HTTP/1.0 request */
+    uint idle : 1;              /**< Waiting for the next keep-alive request, reclaimable at the limit */
     uint jsonBody : 1;          /**< Is the current request a POSTed json request */
     uint moreBody : 1;          /**< More response body to trace */
     uint secure : 1;            /**< Has secure listening endpoint */
@@ -777,13 +797,16 @@ typedef struct Web {
     cchar *upgrade;             /**< Request upgrade to websockets */
     char *query;                /**< Request URL query portion */
     char *redirect;             /**< Response redirect location. Used to set the Location header */
-    char *hash;                 /**< Request URL reference portion */
+    char *hash;                 /**< Always NULL: a request-target carrying a fragment is refused */
     char *securityToken;        /**< Request security token */
 
     //  Conditional requests (RFC 7232)
     time_t since;               /**< Value of If-Modified-Since header in seconds since epoch */
     time_t unmodifiedSince;     /**< Value of If-Unmodified-Since header in seconds since epoch */
-    RList *etags;               /**< List of ETags from If-Match or If-None-Match headers */
+    RList *etags;               /**< List of ETags from the If-None-Match header */
+    RList *matchEtags;          /**< List of ETags from the If-Match header */
+    RList *retiredSessions;     /**< Sessions this request removed or rotated, freed when the request ends */
+    time_t ifRangeSince;        /**< Date from the If-Range header in seconds since epoch */
     char *ifMatch;              /**< ETag from If-Range header (for conditional range requests) */
 
     //  Range requests (RFC 7233)
@@ -795,11 +818,8 @@ typedef struct Web {
     //  Auth
     char *cookie;               /**< Request cookie string. Multiple cookies are joined and separated by ";" */
     char *username;             /**< Username (allocated) */
-    char *role;                 /**< Authorized role. OWNED by this Web - always an allocated copy.
-                                     It was previously borrowed from a session cache or the host
-                                     user table, either of which can be freed by the session prune
-                                     timer or the user-management API while a request fiber is
-                                     blocked on I/O. */
+    char *role;                 /**< Authorized role. Always an allocated copy owned by this Web, as the session
+                                     cache and user table may be freed while a request fiber is blocked. */
     int signature;              /**< Index into host->signatures for this request */
     int64 count;                /**< Keep-alive reuse counter. Origin zero and incremented by one after each request */
     int64 conn;                 /**< Web connection sequence */
@@ -812,7 +832,6 @@ typedef struct Web {
     char *authType;             /**< Auth type from Authorization header ("basic" or "digest") */
     char *authDetails;          /**< Auth details (after "Basic " or "Digest ") */
     char *password;             /**< Decoded password (Basic) or empty (Digest) */
-    bool encoded : 1;           /**< Password is hash encoded */
 
 #if ME_WEB_AUTH_DIGEST
     //  Digest authentication fields
@@ -826,10 +845,11 @@ typedef struct Web {
     char *cnonce;               /**< Client nonce */
     char *digestResponse;       /**< Client's digest response */
     char *digest;               /**< Server-computed digest for comparison */
+    bool staleNonce : 1;        /**< The nonce has a valid MAC but has expired */
 #endif /* ME_WEB_AUTH_DIGEST */
 #endif /* ME_WEB_HTTP_AUTH */
 
-    RHash *uploads;             /**< Uploaded files by part name - last wins, for lookup. NULL without uploads */
+    RHash *uploads;             /**< Uploaded files by part name, last wins, for lookup. NULL without uploads */
 #if ME_WEB_UPLOAD
     RList *uploadList;          /**< Owns every WebUpload, including any a duplicate name displaced */             /**<
                                    Table of uploaded files for this request */
@@ -838,8 +858,9 @@ typedef struct Web {
     WebUpload *upload;          /**< Current uploading file */
     int numUploads;             /**< Count of uploaded files */
     size_t uploadSize;          /**< Total file bytes written by this request, bounded by web.limits.upload */
+    size_t uploadFieldSize;     /**< Total multipart form-field bytes held in memory, bounded by web.limits.body */
     cchar *uploadDir;           /**< Directory to place uploaded files */
-    char *boundary;             /**< Upload file boundary */
+    char *boundary;             /**< Upload part delimiter: CRLF, "--" and the boundary */
     size_t boundaryLen;         /**< Length of the boundary */
 #endif
     struct WebSocket *webSocket;/**< Web socket object. NULL without WebSocket support */
@@ -1038,9 +1059,11 @@ PUBLIC bool webGetNextHeader(Web *web, cchar **pkey, cchar **pvalue);
     Get the host name of the endpoint serving the request
     @description Determine the host name for the current request. Returns the configured
         WebHost name if available, otherwise uses the listening endpoint address, or
-        falls back to the socket IP address.
+        falls back to the socket IP address. An IPv6 socket address is bracketed and carries no zone
+        identifier. No response is generated on failure.
     @param web Web request object
-    @return Newly allocated string containing the host name. Caller must free.
+    @return Newly allocated string containing the host name. Caller must free. Returns NULL if the
+        socket address is unavailable, such as when the connection has closed.
     @stability Evolving
  */
 PUBLIC char *webGetHostName(Web *web);
@@ -1182,7 +1205,11 @@ PUBLIC ssize webReadUntil(Web *web, cchar *until, char *buf, size_t bufsize);
 /**
     Redirect the client to a new URL
     @description Send an HTTP redirect response to the client. Sets the Location header
-        and appropriate status code to instruct the client to request a different URL.
+        and appropriate status code to instruct the client to request a different URL. When web.name
+        is not set, a target with no scheme, host or port ("/path", "?query") is sent as a relative
+        reference, so the client keeps the scheme, host and port it used, including behind a proxy.
+        Otherwise a target without a host is completed with web.name, the listen endpoint or the
+        socket address.
     @pre Must only be called from a fiber
     @param web Web request object
     @param status HTTP redirect status code (301 for permanent, 302 for temporary)
@@ -1196,8 +1223,8 @@ PUBLIC void webRedirect(Web *web, int status, cchar *uri);
     @description Send an HTTP redirect whose Location is the given relative reference (RFC 9110
         10.2.2). The client resolves it against the URL it requested, so the target keeps the scheme,
         host and port the client used, whatever proxy sits in front of this server. Prefer this to
-        webRedirect for same-origin redirects: webRedirect builds an absolute URL from this server's
-        own view of its scheme and address.
+        webRedirect for same-origin redirects: for a target naming a scheme or port, webRedirect builds
+        an absolute URL from this server's own view of its scheme and address.
     @pre Must only be called from a fiber
     @param web Web request object
     @param status HTTP redirect status code (301 for permanent, 302 for temporary)
@@ -1476,6 +1503,7 @@ PUBLIC void webConsumeBody(Web *web, size_t nbytes);
 PUBLIC int webConsumeInput(Web *web);
 PUBLIC int webFileHandler(Web *web);
 PUBLIC void webFree(Web *web);
+PUBLIC void webFreeIdle(Web *web);
 PUBLIC void webFreeRanges(Web *web);
 PUBLIC void webClose(Web *web);
 PUBLIC int webAddRequestVar(Web *web, Json *vars, cchar *name, cchar *value);
@@ -1500,14 +1528,16 @@ PUBLIC int webValidateUrl(Web *web);
 #define WEB_COOKIE_OVERRIDE  0x1           /**< Override the default cookie settings from host config */
 #define WEB_COOKIE_HTTP_ONLY 0x2           /**< Set the HttpOnly flag (prevent JavaScript access) */
 #define WEB_COOKIE_SECURE    0x4           /**< Set the Secure flag (HTTPS only) */
-#define WEB_COOKIE_SAME_SITE 0x8           /**< Set the SameSite flag (CSRF protection) */
+#define WEB_COOKIE_SAME_SITE 0x8           /**< SameSite always comes from web.sessions.sameSite (compatibility) */
 /** @} */
 
 typedef struct WebSession {
     char *id;                              /**< Session ID key */
     Ticks lifespan;                        /**< Session inactivity timeout (ticks) */
-    Ticks expires;                         /**< When the session expires */
+    Ticks created;                         /**< When the session was created */
+    Ticks expires;                         /**< When the session expires: idle or lifetime, whichever is first */
     RHash *cache;                          /**< Cache of session variables */
+    char *client;                          /**< Client key (webGetClientKey) of the request that created it */
 } WebSession;
 
 /**
@@ -1566,6 +1596,18 @@ PUBLIC void webDestroySession(Web *web);
 PUBLIC void webDestroyUserSessions(WebHost *host, cchar *username);
 
 /**
+    Limit the sessions logged in as a user
+    @description Destroys the user's least recently used sessions until at most keep remain. webLogin calls
+        this with web.limits.userSessions - 1 before creating a session, so one account cannot fill the
+        session table that every login shares.
+    @param host WebHost object
+    @param username User name
+    @param keep Number of sessions to keep
+    @stability Evolving
+ */
+PUBLIC void webTrimUserSessions(WebHost *host, cchar *username, int keep);
+
+/**
     Get a unique security token.
     @description This will get an existing security token or create a new token if one does not exist.
         If recreate is true, the security token will be recreated.
@@ -1588,6 +1630,11 @@ PUBLIC WebSession *webGetSession(Web *web, int create);
 
 /**
     Get a session variable
+    @description The returned value is owned by the session. It stays valid until the request ends, even if
+        the request itself logs in, logs out, rotates or destroys the session, but not after webSetSessionVar
+        replaces or webRemoveSessionVar removes that variable. A session removed by another request (the
+        per-user limit, expiry or eviction) is freed when the first request holding it ends. Copy the value
+        to keep it longer.
     @param web Web request object
     @param name Session variable name
     @param defaultValue Default value to return if the variable does not exist
@@ -1595,6 +1642,15 @@ PUBLIC WebSession *webGetSession(Web *web, int create);
     @stability Evolving
  */
 PUBLIC cchar *webGetSessionVar(Web *web, cchar *name, cchar *defaultValue);
+
+/**
+    Free the sessions a request removed while it ran
+    @description Called when the request ends. Sessions removed while a request held them are retired
+        to it so that values from webGetSessionVar remain valid until then.
+    @param web Web request object
+    @stability Internal
+ */
+PUBLIC void webFreeRetiredSessions(Web *web);
 
 /**
     Remove a session variable
@@ -1654,6 +1710,17 @@ PUBLIC bool webAuthenticate(Web *web);
     @stability Evolving
  */
 PUBLIC bool webAuthorizePath(Web *web, cchar *path);
+
+/**
+    Test whether the request may already reach a path through the route that path matches
+    @description Writes no response and performs no authentication. Used to decide whether revealing a
+        resource, such as redirecting to a directory, would disclose it to a request that may not enter it.
+    @param web Web request object
+    @param path Request path in URL form
+    @return True if the destination route is public, is the current route, or the authenticated user holds its role
+    @stability Evolving
+ */
+PUBLIC bool webMayAccessPath(Web *web, cchar *path);
 
 /**
     Test if a user possesses the required role
@@ -1724,7 +1791,6 @@ PUBLIC WebUser *webLookupUser(WebHost *host, cchar *username);
 PUBLIC void webInitDigestAuth(WebHost *host);
 #endif
 
-#if ME_WEB_HTTP_AUTH
 /**
     Initialize the dummy credentials used to equalize authentication timing
     @description Create dummy credentials so unknown users incur the same password-check cost, including bcrypt rounds.
@@ -1732,7 +1798,6 @@ PUBLIC void webInitDigestAuth(WebHost *host);
     @stability Internal
  */
 PUBLIC void webInitAuthDummy(WebHost *host);
-#endif
 
 /**
     Remove a user from the authentication database
@@ -1827,6 +1892,9 @@ PUBLIC bool webUserHasCredential(WebUser *user);
     @description Failures are counted per client IP address over the period web.auth.failurePeriod
         (default 5 minutes) from the first failure. A client with web.auth.maxFailures (default 10)
         failures is refused until that period ends. Set web.auth.maxFailures to zero to disable the limit.
+        At most ME_WEB_MAX_AUTH_CLIENTS addresses are tracked. When more are failing, the oldest record is
+        evicted and its failures are shared by every untracked address, so a client with no record is
+        refused while those shared failures reach the limit.
         HTTP Basic and Digest authentication apply this check. Application login handlers should call it
         before verifying credentials and refuse the request with status 429 if it returns true.
     @param web Web request object
@@ -1834,6 +1902,63 @@ PUBLIC bool webUserHasCredential(WebUser *user);
     @stability Evolving
  */
 PUBLIC bool webAuthBlocked(Web *web);
+
+/**
+    Get the client address used for per-client accounting
+    @description Returns the socket peer address. When the peer is listed in web.proxies, the client is
+        the address that proxy appended as the last entry of the last X-Forwarded-For field; earlier entries
+        are client supplied and ignored. X-Forwarded-For is never read from a peer not listed in web.proxies.
+    @param web Web request object
+    @param ip Buffer to receive the address
+    @param ipLen Size of the buffer
+    @return True if an address was determined
+    @stability Evolving
+ */
+PUBLIC bool webGetClientAddress(Web *web, char *ip, size_t ipLen);
+
+/**
+    Reduce a client address to the key used for per-client accounting
+    @description An IPv6 address is reduced to its /64 prefix, which one subscriber commonly holds whole.
+        Other addresses are their own key.
+    @param address Numeric client address
+    @param key Buffer to receive the key
+    @param keyLen Size of the key buffer
+    @return True if the key was written
+    @stability Internal
+ */
+PUBLIC bool webGetAddressKey(cchar *address, char *key, size_t keyLen);
+
+/**
+    Test if an address is a trusted proxy listed in web.proxies
+    @param host Host object
+    @param address Numeric peer address
+    @return True if the address is a configured proxy
+    @stability Internal
+ */
+PUBLIC bool webIsTrustedProxy(WebHost *host, cchar *address);
+
+/**
+    Release the per-client connection count of an admitted connection
+    @description Called once when a dispatched connection's socket is freed. Connections freed before
+        dispatch are released by the listener's release callback.
+    @param host Host object
+    @param sock Accepted socket
+    @stability Internal
+ */
+PUBLIC void webReleaseClient(WebHost *host, RSocket *sock);
+
+/**
+    Get the key that per-client accounting groups a client under
+    @description The client address from webGetClientAddress, with an IPv6 address reduced to its /64 prefix,
+        since one subscriber commonly holds a whole /64. Authentication failure throttling and anonymous
+        session eviction both key on this.
+    @param web Web request object
+    @param ip Buffer to receive the key
+    @param ipLen Size of the buffer
+    @return True if a key was determined
+    @stability Evolving
+ */
+PUBLIC bool webGetClientKey(Web *web, char *ip, size_t ipLen);
 
 /**
     Record an authentication failure for the client
@@ -1913,9 +2038,9 @@ PUBLIC int webUpgradeSocket(Web *web);
 PUBLIC char *webHttpDate(time_t when);
 
 /**
-    Check if currentEtag matches any ETag in If-Match or If-None-Match list
-    @description Compares the current resource ETag against the list of ETags
-        provided in If-Match or If-None-Match headers. Handles wildcard (*) matching.
+    Check if currentEtag matches any ETag in the If-None-Match list
+    @description Compares the current resource ETag against the list of ETags provided in the
+        If-None-Match header. Handles wildcard (*) matching. If-Match is evaluated by webCheckPreconditions.
     @param web Web request object
     @param currentEtag Current ETag of the resource
     @return True if there is a match, false otherwise
@@ -1925,9 +2050,9 @@ PUBLIC bool webMatchEtag(Web *web, cchar *currentEtag);
 
 /**
     Check if resource was modified based on If-Modified-Since or If-Unmodified-Since
-    @description Evaluates time-based conditional request headers per RFC 7232.
-        For If-Modified-Since, returns true if resource was modified after the given time.
-        For If-Unmodified-Since, returns true if resource was NOT modified after the given time.
+    @description Evaluates time-based conditional request headers per RFC 9110. Each present header
+        must hold: If-Modified-Since requires the resource modified after its time, If-Unmodified-Since
+        requires it not modified after its time.
     @param web Web request object
     @param mtime Modification time of the resource
     @return True if the condition evaluates to true per RFC 7232
@@ -1949,6 +2074,19 @@ PUBLIC bool webMatchModified(Web *web, time_t mtime);
 PUBLIC bool webContentNotModified(Web *web, cchar *currentEtag, time_t mtime);
 
 /**
+    Evaluate the request preconditions
+    @description Evaluates If-Match, If-Unmodified-Since, If-None-Match and If-Modified-Since in the
+        order of RFC 9110 section 13.2.2. Each header is evaluated against its own value.
+    @param web Web request object
+    @param currentEtag Current unquoted ETag of the resource, or NULL if it does not exist
+    @param mtime Modification time of the resource
+    @param exists True if the resource currently exists
+    @return Zero to proceed with the request, 304 for Not Modified or 412 for Precondition Failed
+    @stability Evolving
+ */
+PUBLIC int webCheckPreconditions(Web *web, cchar *currentEtag, time_t mtime, bool exists);
+
+/**
     Decode a URL-encoded string
     @description Decode URL percent-encoded characters in place. Converts sequences
         like %20 back to their original characters. The string is modified in-place.
@@ -1961,7 +2099,7 @@ PUBLIC char *webDecode(char *str);
 /**
     Decode a URI path in-situ
     @description Percent-decode a path. Unlike webDecode, "+" is left as a literal plus, which is
-        what RFC 3986 requires for a path - the plus-means-space rule applies only to
+        what RFC 3986 requires for a path: the plus-means-space rule applies only to
         application/x-www-form-urlencoded query and form data. Decoding a path with the form rule
         aliases distinct URLs onto one file and evades route policy keyed on the path.
     @param str String to decode, modified in place
@@ -1979,6 +2117,19 @@ PUBLIC char *webDecodePath(char *str);
     @stability Evolving
  */
 PUBLIC char *webEncode(cchar *uri);
+
+/**
+    Encode a URI or a decoded URI component for use in a header
+    @description With component true, the input is decoded text and every byte outside the URI
+        character set is percent-encoded, including "%", "?" and "#". With component false, the
+        input is an already encoded URI: existing escapes and delimiters are kept and only bytes
+        that cannot appear in a URI (controls, space, non-ASCII and unsafe punctuation) are encoded.
+    @param uri String to encode
+    @param component True if uri is a decoded component, false if it is an encoded URI
+    @return Newly allocated encoded string. Caller must free.
+    @stability Evolving
+ */
+PUBLIC char *webEncodeUri(cchar *uri, bool component);
 
 /**
     Redact credentials from a header block for logging
@@ -2008,6 +2159,16 @@ PUBLIC char *webEscapeHtml(cchar *html);
     @stability Evolving
  */
 PUBLIC cchar *webGetStatusMsg(int status);
+
+/**
+    Test if a path names a Windows reserved device
+    @description Win32 resolves CON, PRN, AUX, NUL, COM1-COM9 and LPT1-LPT9 to a device in every directory,
+        with any extension and with trailing dots or spaces. Every segment of the path is tested.
+    @param path Path in URL form. Backslashes are treated as separators.
+    @return True if any segment names a reserved device
+    @stability Evolving
+ */
+PUBLIC bool webIsDeviceName(cchar *path);
 
 /**
     Normalize a URL path.

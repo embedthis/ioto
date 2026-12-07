@@ -6,30 +6,25 @@
 #   the shared test CA in ../certs so the client can trust the issuer and still reject the
 #   certificate on its own merits (expiry, validity window, hostname).
 #
-#   WARNING: test certificates only -- never use in production.
+#   WARNING: test certificates only. Never use in production.
 #
-#   The certificate matrix is a fixture, not a test. A generation failure must not fail the whole
-#   r group: tls-verify.tst.c skips each case whose certificate is missing, so an environment
-#   without a working openssl reports 23 passing tests and a stated skip rather than a red prep.
-#   So this script does not run under "set -e" -- it generates what it can, then checks the
-#   result and exits 0 either way, saying which it was.
+#   The matrix is a fixture, not a test. tls-verify.tst.c skips each case whose certificate is
+#   missing, so this script does not use "set -e": it generates what it can and always exits 0.
 #
 
 CERTS=.certs
 CA=../certs/ca.crt
 CAKEY=../certs/ca.key
 
+#   Git Bash on Windows rewrites arguments that begin with "/" as Windows paths, breaking every -subj "/CN=..."
+export MSYS_NO_PATHCONV=1
+
 if [ ! -f "$CA" -o ! -f "$CAKEY" ] ; then
     echo "   [Skip] No test CA at $CA -- skipping TLS certificate generation" >&2
     exit 0
 fi
 
-#
-#   Every openssl call below discards its stderr and runs under "set -e", so an absent openssl
-#   ends the prep script with exit 1 and no diagnosis, which TestMe reports as a failed prep for
-#   the whole group. Decide it here instead, and skip: tls-verify.tst.c already skips each case
-#   whose certificate is missing, so a machine without openssl reports honestly rather than red.
-#
+#   The openssl calls below discard stderr, so report an absent openssl here and skip
 if ! command -v openssl >/dev/null 2>&1 ; then
     echo "   [Skip] No openssl command on PATH -- skipping TLS certificate generation" >&2
     exit 0
@@ -123,6 +118,22 @@ make-ipcert() {
 make-ipcert ipsan 127.0.0.1
 make-ipcert ipwrong 10.9.9.9
 
+#   Host name only in the subject CN: $1 is the base name; $2 the extensions. Host names come from subjectAltName only.
+make-cn-cert() {
+    NAME=$1
+
+    openssl genrsa -out $CERTS/$NAME.key 2048 2>/dev/null
+    openssl req -new -key $CERTS/$NAME.key -out $CERTS/$NAME.csr -subj "/CN=localhost" 2>/dev/null
+    printf "$2" > $CERTS/$NAME.ext
+    openssl x509 -req -in $CERTS/$NAME.csr -CA $CA -CAkey $CAKEY -CAserial $CERTS/ca.srl -CAcreateserial \
+        -out $CERTS/$NAME.crt -days 3650 -extfile $CERTS/$NAME.ext 2>/dev/null
+    rm -f $CERTS/$NAME.csr $CERTS/$NAME.ext
+}
+
+#   No subjectAltName, and an iPAddress subjectAltName only
+make-cn-cert cnonly 'basicConstraints=CA:FALSE\n'
+make-cn-cert cnipsan 'basicConstraints=CA:FALSE\nsubjectAltName=IP:127.0.0.1\n'
+
 # Use leaf + intermediate to verify that a root-trusting client receives the full chain.
 openssl genrsa -out $CERTS/intermediate.key 2048 2>/dev/null
 openssl req -new -key $CERTS/intermediate.key -out $CERTS/intermediate.csr -subj "/CN=Test Intermediate CA" 2>/dev/null
@@ -198,9 +209,8 @@ openssl req -new -x509 -newkey rsa:2048 -nodes -keyout $CERTS/selfsigned.key \
     -addext "subjectAltName=DNS:localhost" 2>/dev/null
 
 #
-#   Revoked: valid in every respect - correct hostname, in date, signed by the test CA - and
-#   named on the revocation list. It is the only case that a client can accept or reject purely
-#   on whether it consults the CRL, which is what makes it the pin for the CRL enforcement fix.
+#   Revoked: valid in every respect (correct hostname, in date, signed by the test CA) and named
+#   on the revocation list, so a client accepts or rejects it purely on whether it consults the CRL.
 
 make-revocable() {
     NAME=$1
@@ -223,6 +233,49 @@ openssl ca -batch -config $CADB/ca.conf -gencrl -out $CERTS/empty.crl 2>/dev/nul
 openssl ca -batch -config $CADB/ca.conf -revoke $CERTS/revoked.crt 2>/dev/null
 openssl ca -batch -config $CADB/ca.conf -gencrl -out $CERTS/revoked.crl 2>/dev/null
 
+#   An empty list from the intermediate that issued chain.crt, and one file holding the root's and the
+#   intermediate's lists, so every issuer in chain.crt has a list
+IDB=$CERTS/int-db
+rm -rf $IDB
+mkdir -p $IDB
+: > $IDB/index.txt
+echo 1000 > $IDB/crlnumber
+printf '[ca]\ndefault_ca = ica\n[ica]\ndatabase = %s/index.txt\ncrlnumber = %s/crlnumber\ncertificate = %s/intermediate.crt\nprivate_key = %s/intermediate.key\ndefault_md = sha256\ndefault_crl_days = 3650\n' \
+    $IDB $IDB $CERTS $CERTS > $IDB/ca.conf
+openssl ca -batch -config $IDB/ca.conf -gencrl -out $CERTS/int-empty.crl 2>/dev/null
+cat $CERTS/empty.crl $CERTS/int-empty.crl > $CERTS/root-int.crl
+rm -rf $IDB $CERTS/int-empty.crl
+# Exactly ME_R_TLS_MAX_DEPTH (8) intermediates: the deepest chain that must still be accepted.
+prevCert=$CA
+prevKey=$CAKEY
+prevSerial="$CERTS/ca.srl"
+for i in $(seq 1 8) ; do
+    NAME=$CERTS/deep8-int$i
+    openssl genrsa -out $NAME.key 2048 2>/dev/null
+    openssl req -new -key $NAME.key -out $NAME.csr -subj "/CN=Test Depth8 Intermediate $i" 2>/dev/null
+    printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > $NAME.ext
+    openssl x509 -req -in $NAME.csr -CA $prevCert -CAkey $prevKey -CAserial $prevSerial -CAcreateserial \
+        -out $NAME.crt -days 3650 -extfile $NAME.ext 2>/dev/null
+    rm -f $NAME.csr $NAME.ext
+    prevCert=$NAME.crt
+    prevKey=$NAME.key
+    prevSerial=$CERTS/deep8.srl
+done
+openssl genrsa -out $CERTS/deep8.key 2048 2>/dev/null
+openssl req -new -key $CERTS/deep8.key -out $CERTS/deep8.csr -subj "/CN=localhost" 2>/dev/null
+printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n' > $CERTS/deep8.ext
+openssl x509 -req -in $CERTS/deep8.csr -CA $prevCert -CAkey $prevKey -CAserial $CERTS/deep8.srl -CAcreateserial \
+    -out $CERTS/deep8-leaf.crt -days 3650 -extfile $CERTS/deep8.ext 2>/dev/null
+rm -f $CERTS/deep8.csr $CERTS/deep8.ext
+cat $CERTS/deep8-leaf.crt > $CERTS/deep8.crt
+for i in $(seq 8 -1 1) ; do
+    cat $CERTS/deep8-int$i.crt >> $CERTS/deep8.crt
+done
+rm -f $CERTS/deep8-leaf.crt
+for i in $(seq 1 8) ; do
+    rm -f $CERTS/deep8-int$i.key $CERTS/deep8-int$i.crt
+done
+
 rm -f $CERTS/*.srl
 
 #
@@ -230,10 +283,10 @@ rm -f $CERTS/*.srl
 #   test skips the cases whose fixtures are absent.
 #
 missing=
-for f in valid wronghost ipsan ipwrong chain deepchain expired notyet selfsigned revoked notrevoked ; do
+for f in valid wronghost ipsan ipwrong cnonly cnipsan chain deep8 deepchain expired notyet selfsigned revoked notrevoked ; do
     [ -f "$CERTS/$f.crt" ] || missing="$missing $f.crt"
 done
-for f in empty.crl revoked.crl ; do
+for f in empty.crl revoked.crl root-int.crl ; do
     [ -f "$CERTS/$f" ] || missing="$missing $f"
 done
 if [ -n "$missing" ] ; then

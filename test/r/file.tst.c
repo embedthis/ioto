@@ -526,9 +526,7 @@ static void tempFileOpen(void)
 
 
 /*
-    Error paths through the file primitives. Every one of these was at zero coverage: the suite
-    exercised each function on a path that worked and never on one that did not, so the trace,
-    the close and the error return were all untested.
+    Error paths through the file primitives: the trace, the close and the error return.
  */
 static void fileErrors(void)
 {

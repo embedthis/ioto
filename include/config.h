@@ -15,7 +15,7 @@
     Agent Services
  */
 #ifndef SERVICES_AI
-    #define SERVICES_AI        1
+    #define SERVICES_AI        ME_COM_OPENAI
 #endif
 #ifndef SERVICES_CLOUD
     #define SERVICES_CLOUD     0

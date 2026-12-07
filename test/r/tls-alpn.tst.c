@@ -83,7 +83,7 @@ static void testSingleProtocol(void)
 }
 
 /*
-    Exactly two protocols filled the MbedTLS array to capacity with no terminator.
+    Exactly two protocols fill the MbedTLS array to capacity, leaving no room for a terminator.
  */
 static void testTwoProtocolLists(void)
 {

@@ -69,12 +69,25 @@ if probe; then
 else
     echo "Starting web server on ${ENDPOINT}"
 
-    if [ "$REBUILD" = "1" -a "$SANITIZE" = "1" ]; then
-        echo "Building server with sanitizers..."
-        make -C ../.. clean
-        CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
-        LDFLAGS="-fsanitize=address,undefined" \
-        make -C ../..
+    if [ "$SANITIZE" = "1" ]; then
+        #   The build root is the nearest ancestor with a Makefile and projects/: web/ here, the
+        #   agent root when this suite is vendored as test/web/fuzz.
+        TOP=$(pwd)
+        while [ "$TOP" != "/" ] && ! { [ -f "$TOP/Makefile" ] && [ -d "$TOP/projects" ]; }; do
+            TOP=$(dirname "$TOP")
+        done
+        WEB=$(command -v web)
+        if [ "$REBUILD" = "1" ] || ! nm "$WEB" 2>/dev/null | grep -q '__asan_init'; then
+            echo "Building server with sanitizers in $TOP..."
+            make -C "$TOP" clean
+            CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
+            LDFLAGS="-fsanitize=address,undefined" \
+            make -C "$TOP" OPTIMIZE=debug || exit 1
+        fi
+        if ! nm "$(command -v web)" 2>/dev/null | grep -q '__asan_init'; then
+            echo "Error: SANITIZE=1 but $(command -v web) is not ASan-instrumented" >&2
+            exit 1
+        fi
     fi
 
     # Start web server in background

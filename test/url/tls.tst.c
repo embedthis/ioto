@@ -1,10 +1,8 @@
 /*
     tls.tst.c - Unit tests for HTTPS connections, certificate verification and TLS settings
 
-    Nothing else in the suite makes an HTTPS request. The test server listens on the second
-    endpoint with a private CA and requires a client certificate, which makes every case here
-    observable: the wrong trust anchor is refused, the right one is accepted, and the verify
-    switch demonstrably controls the outcome.
+    The test server uses a private CA and requires a client certificate, so the wrong trust anchor is
+    refused, the right one accepted, and the verify switch controls the outcome.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

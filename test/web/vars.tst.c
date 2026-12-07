@@ -1,18 +1,10 @@
 /*
     vars.tst.c - Request variable count cap and literal parameter names
 
-    Query strings, url-encoded bodies and multipart form fields all define request variables, and
-    each definition linear-scans the variables already defined, so an uncapped count is quadratic
-    work done synchronously before the handler runs. The cap is web.limits.vars and it must hold
-    over every producer: capping only the url-encoded parser left multipart, framed against the
-    much larger upload limit, unbounded.
+    web.limits.vars must hold over queries, url-encoded bodies and multipart fields. A wire name is a
+    key, not a property path, so "." or "[" is refused; JSON bodies still nest.
 
-    A variable name from the wire is also an opaque key, never a property path. A name containing
-    "." or "[" would otherwise create nested objects and could restructure or delete a sibling
-    variable, so such a name is refused. An application/json body still nests normally.
-
-    Runs on an in-process host with a cap of 128 so the shared server is untouched, and with no
-    web.limits.uploads set so the cap is shown to hold at that limit's disabled default.
+    Runs on an in-process host with a cap of 128 and no web.limits.uploads.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -140,9 +132,7 @@ static void testQueryVarCount(void)
 }
 
 /*
-    Multipart form fields are the producer that was left unbounded. The cap must hold there too,
-    and must hold on its own: web.limits.uploads bounds the files a request may create, so it does
-    not fire on a body of form fields however many there are.
+    The cap must hold for multipart form fields on its own, as web.limits.uploads counts only files.
  */
 static void testMultipartVarCount(void)
 {
@@ -214,9 +204,7 @@ static void testJsonBodyStillNests(void)
 }
 
 /*
-    The cap exists because the work is quadratic in the variable count. A request at the cap must
-    still complete promptly; the uncapped multipart path took minutes of synchronous CPU, which on
-    a single-threaded runtime is the whole process.
+    The work is quadratic in the variable count, so a request at the cap must still complete promptly.
  */
 static void testAtCapIsPrompt(void)
 {
@@ -243,7 +231,7 @@ static void fiberMain(void *data)
 {
     host = startTestHost("{ web: { documents: './site', listen: ['http://127.0.0.1:4863'], "
                          "limits: { vars: 128 }, upload: { dir: './tmp' }, "
-                         "routes: [ { match: '/test/', handler: 'action' }, {} ] } }");
+                         "routes: [ { match: '/test/', handler: 'action', upload: true }, {} ] } }");
     if (host) {
         teqi(host->maxVars, MAX_VARS, "web.limits.vars must configure the cap");
         testFormVarCount();

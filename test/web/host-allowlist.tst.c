@@ -36,7 +36,8 @@ static void testAllowlist(void)
 
     host = startTestHost("{ web: { documents: './site/', listen: ['" ENDPOINT "'], "
                          "hosts: ['device.local', '127.0.0.1:4861', '[::1]'], webSockets: { enable: true }, "
-                         "routes: [ { match: '/test/', handler: 'action' }, {} ] } }");
+                         "routes: [ { match: '/test/ws', handler: 'action', webSockets: true }, "
+                         "{ match: '/test/', handler: 'action' }, {} ] } }");
     if (!host) {
         return;
     }

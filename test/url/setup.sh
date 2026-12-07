@@ -15,9 +15,8 @@ if [ -z "$ENDPOINT" ]; then
 fi
 
 #
-#   Probe for a server already serving this suite. Test for a successful response and for the
-#   document the healthcheck uses: curl exits 0 on a 404 or any other error response, so its
-#   plain exit status cannot tell "no server" from "a server that is not ours".
+#   Probe for a server already serving this suite by fetching the healthcheck document with curl -f,
+#   so an unrelated server on the port is not mistaken for ours.
 #
 probe() {
     curl -sf -o /dev/null --max-time 2 ${ENDPOINT}/${PROBE} 2>/dev/null
@@ -30,16 +29,13 @@ if probe; then
 else
     echo "Starting web on ${ENDPOINT}"
     #
-    #   --test-actions registers the /test action table these tests exercise. It is unauthenticated
-    #   by construction, so the server no longer registers it just because the build is a debug
-    #   build - the request has to be explicit, and this is the only place that makes it.
+    #   --test-actions registers the unauthenticated /test action table these tests exercise.
     #
     web --test-actions --trace web.log:all:all > web.out 2>&1 &
     PID=$!
     #
-    #   Wait for the server to answer before returning, so tests cannot race the startup.
-    #   Report the port as the cause if it never comes up -- an orphaned server from an
-    #   interrupted run holds the port and makes the bind fail silently.
+    #   Wait for the server to answer so tests cannot race the startup. If it never comes up, report the
+    #   port: an orphaned server from an interrupted run may hold it.
     #
     for i in $(seq 1 50); do
         if probe; then
@@ -49,9 +45,7 @@ else
             wait $PID
             status=$?
             #
-            #   A silent immediate exit is almost always the loader, not the port: on Windows a
-            #   missing DLL kills the process before main() runs and prints nothing, which is
-            #   indistinguishable from a bind failure unless the exit status is reported.
+            #   A silent immediate exit is usually the loader (e.g. a missing DLL on Windows), so report the status.
             #
             echo "Error: web exited immediately with status ${status}" >&2
             echo "  web resolves to: $(command -v web 2>/dev/null || echo 'NOT FOUND ON PATH')" >&2

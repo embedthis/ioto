@@ -128,9 +128,7 @@ static int readClose(RSocket *sp)
 }
 
 /*
-    Read at least want bytes. A single read is not guaranteed to return a whole frame: the header
-    and the payload may arrive in separate segments, and do on Windows. readClose already loops
-    for exactly this reason.
+    Read at least want bytes. The frame header and payload may arrive in separate segments.
  */
 static ssize readAtLeast(RSocket *sp, uchar *buf, size_t bufsize, ssize want)
 {

@@ -2,9 +2,7 @@
 #
 #   agent-cleanup.sh - Tidy a scenario group after its run
 #
-#   The agent's log is kept whatever the verdict - it is gitignored and a soak's figures are
-#   only useful beside the log that explains them - but its tail is printed on failure so the
-#   reason is in the test output rather than in a file nobody opens.
+#   The agent's log is kept; its tail is printed on failure.
 #
 if [ "${TESTME_SUCCESS}" != "1" ] && [ -s ioto.log ] ; then
     echo "----- ioto.log (last 40 lines)"

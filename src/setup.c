@@ -52,7 +52,8 @@ PUBLIC int ioInitConfig(void)
     ioConfig(json);
 
     /*
-        Derive the fiber limit from web connections plus background capacity. Honor explicit limits; zero keeps the default.
+        Derive the fiber limit from web connections plus background capacity.
+        Honor explicit limits; zero keeps the default.
      */
 #if SERVICES_WEB
     maxFibers = webGetFiberLimit(json, IO_FIBER_RESERVE);
@@ -434,19 +435,17 @@ static void reset(void)
     removeFile(IO_SHADOW_FILE);
     removeFile(IO_CERTIFICATE);
     removeFile(IO_KEY);
-    removeFile("@db/device.db.jnl");
     removeFile("@db/device.db.sync");
+    dest = rGetFilePath("@db/device.db");
+    dbReset(dest);
     /*
         SECURITY Acceptable:: TOCTOU race risk is accepted. Expect file system to be secured.
      */
     path = rGetFilePath("@db/device.db.reset");
     if (rAccessFile(path, R_OK) == 0) {
-        dest = rGetFilePath("@db/device.db");
         rCopyFile(path, dest, 0600);
-        rFree(dest);
-    } else {
-        removeFile("@db/device.db");
     }
+    rFree(dest);
     rFree(path);
 }
 

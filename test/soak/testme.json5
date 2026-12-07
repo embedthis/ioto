@@ -1,10 +1,6 @@
 {
     /*
-        The soak group. Its own agent, started by agent-setup.sh from the state directory that
-        agent-prep.sh builds here, so the process being measured has served nothing before the
-        baseline is taken.
-
-        The timeout admits a depth 9 soak (an hour) plus warm-up and sampling.
+        The soak group runs its own fresh agent. The timeout admits a depth 9 soak (an hour) plus warm-up and sampling.
      */
     inherit: ['compiler', 'environment'],
     environment: {

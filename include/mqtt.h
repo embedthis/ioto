@@ -70,6 +70,15 @@ struct MqttRecv;
 #ifndef MQTT_MSG_TIMEOUT
     #define MQTT_MSG_TIMEOUT        (30 * TPS)          /**< Default message timeout */
 #endif
+#ifndef MQTT_MAX_DELIVERIES
+    #define MQTT_MAX_DELIVERIES     64                  /**< Undelivered messages before receiving pauses */
+#endif
+#ifndef MQTT_MAX_INFLIGHT
+    #define MQTT_MAX_INFLIGHT       64                  /**< Max unreleased inbound QoS 2 messages */
+#endif
+#ifndef MQTT_MAX_QUEUE
+    #define MQTT_MAX_QUEUE          256                 /**< Default max queued outbound messages */
+#endif
 #ifndef MQTT_MAX_TOPIC_SIZE
     #define MQTT_MAX_TOPIC_SIZE     128                 /**< Max topic size */
 #endif
@@ -241,11 +250,11 @@ typedef struct MqttRecv {
     int id;                /**< Message ID */
 
     //  Pub
-    char *topic;           /**< Topic string */
+    char *topic;           /**< Null terminated topic string */
     char *data;            /**< Published message */
     size_t topicSize;      /**< Size of topic */
     size_t dataSize;       /**< Size of data */
-    cuchar *start;         /**< Start of message */
+    cuchar *start;         /**< Start of message. Set only for MQTT_WAIT_FAST callbacks */
     uchar dup;             /**< Set to 0 on first attempt to send packet */
     uchar qos;             /**< Quality of service */
     uchar retain;          /**< Message is retained */
@@ -295,6 +304,7 @@ typedef struct Mqtt {
     RBuf *buf;              /**< I/O read buffer */
     RList *topics;          /**< List of subscribed topics */
     REvent keepAliveEvent;  /**< Keep alive event */
+    REvent connectEvent;    /**< Deferred onConnected event */
     char *id;               /**< Client ID */
     MqttEventProc proc;     /**< Notification event callback */
 
@@ -307,7 +317,10 @@ typedef struct Mqtt {
     int mask;               /**< R library wait event mask */
     int msgTimeout;         /**< Message timeout for retransmit */
     size_t maxMessage;      /**< Maximum message size */
+    int maxQueue;           /**< Maximum queued outbound messages before publish is refused */
     int fiberCount;         /**< Number of fibers waiting for a message */
+    int deliveries;         /**< Received messages queued or running in subscriber callbacks */
+    RFiber *receiver;       /**< Receiving fiber paused until the subscribers catch up */
     int holds;              /**< Callers running application code, which may free this instance */
     Ticks keepAlive;        /**< Server side keep alive duration in seconds */
     Ticks timeout;          /**< Inactivity timeout for on-demand connections */
@@ -318,6 +331,8 @@ typedef struct Mqtt {
     uint processing : 1;    /**< ProcessMqtt is running */
     uint destroyed : 1;     /**< Mqtt instance is destroyed - just for debugging */
     uint freeing : 1;       /**< mqttFree was called while held, the last holder frees it */
+    uint busy : 1;          /**< ProcessMqtt is running, possibly parked in a callback or a read */
+    uint rerun : 1;         /**< Socket became ready while busy, process again before returning */
 
     Ticks throttle;         /**< Throttle delay in msec */
     Ticks throttleLastPub;  /**< Time of last publish or throttle */
@@ -372,7 +387,8 @@ PUBLIC int mqttDisconnect(Mqtt *mq);
     @description Release all resources associated with the MQTT instance. This will automatically
     disconnect from the broker if still connected and free all subscriptions and queued messages.
     It may be called from a message or event callback. The instance then stops processing at once,
-    delivers no further messages, and is freed when the callback returns.
+    delivers no further messages, and is freed when the callback returns. The instance no longer
+    references the socket once this returns, so the caller may then free the socket.
     @param mq Mqtt instance allocated via mqttAlloc. Pass NULL to ignore.
     @stability Evolving
  */
@@ -490,6 +506,16 @@ PUBLIC int mqttSetCredentials(Mqtt *mq, cchar *username, cchar *password);
     @stability Evolving
  */
 PUBLIC void mqttSetMessageSize(Mqtt *mq, size_t size);
+
+/**
+    Set the maximum number of queued messages for this MQTT instance.
+    @description Publish fails with R_ERR_TOO_MANY while this many messages are queued, whether unsent or awaiting
+    an acknowledgement from the broker. This bounds memory when the broker withholds acknowledgements.
+    @param mq The MQTT object.
+    @param count The maximum queue length. Must be positive. The default is MQTT_MAX_QUEUE.
+    @stability Evolving
+ */
+PUBLIC void mqttSetMaxQueue(Mqtt *mq, int count);
 
 /**
     Set the last will and testament message.

@@ -1,15 +1,8 @@
 /*
     route-trim.tst.c - A route "trim" rewrite must not confer authority
 
-    A route that declares "trim" rewrites the request path after its own role gate has run, and
-    every later stage - the file handler's document root join and the action dispatch - uses the
-    rewritten value. A public trim route was therefore an unauthenticated rewrite into any other
-    route's namespace. These tests drive both handler paths through the public /pub/ and /pubf/
-    trim routes and require the protected target's refusal, while the shipped /trace/ and /stream/
-    trim routes must keep working for their own namespaces.
-
-    Also covers action dispatch: a short prefix registered first must not answer for a longer
-    action registered after it, and a prefix must match on whole path segments.
+    A public trim route (/pub/, /pubf/) must not reach a role-protected namespace through the file or
+    action handler, while /trace/ and /stream/ keep working. Also covers longest-prefix action dispatch.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

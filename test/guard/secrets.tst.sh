@@ -2,19 +2,8 @@
 #
 #   secrets.tst.sh - Fail the suite when private key material is committed outside certs/
 #
-#   test/mqtt carried an Amazon-issued IoT device certificate and its RSA private key, and shipped
-#   both in every source archive. Nothing failed when they were committed: no test used them, and
-#   bin/make-dist stages test/ by directory, so the files were never named anywhere a reviewer
-#   would look. A credential is not caught by the tests it is absent from - it needs a check that
-#   asks the question directly.
-#
-#   This is the commit side. The ship side is a preflight inside bin/make-dist itself, which
-#   refuses to pack a staging tree containing key material; that check has to live in the producer
-#   rather than here, because a test nobody remembered to run is what this ticket is about.
-#
-#   Exit 2 from the script means there is nothing to scan - test/ ships in the source distribution,
-#   where there is no git index and no bin/check-secrets.sh. That is a skip, and it is announced
-#   rather than swallowed, so "nothing to check" is never read as "everything was clean".
+#   This checks commits; bin/make-dist separately refuses to pack key material. Exit 2 from the
+#   script means there is nothing to scan (no git index or bin/check-secrets.sh) and is a skip.
 #
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$ROOT/bin/check-secrets.sh"

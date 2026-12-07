@@ -37,6 +37,7 @@ static int perMonth[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
 /*************************** Forward Declarations *****************************/
 
+static bool validField(cchar *str, int lo, int hi);
 static int nextValue(int current, cchar *str);
 static int atoia(cchar **ptr);
 static int64 between(int m1, int d1, int y1, int m2, int d2, int y2);
@@ -45,8 +46,7 @@ static bool cronMatch(Cron *cp, struct tm *tm);
 
 /*********************************** Code *************************************/
 /*
-    Convert a string to a cron spec. Return -1 if any part is null. This is a
-    rudimentary check to see if the cron spec is OK. It could (should?) be improved.
+    Convert a string to a cron spec. Return NULL if a field is missing or out of range.
  */
 static Cron *cronAlloc(cchar *spec)
 {
@@ -93,7 +93,46 @@ static Cron *cronAlloc(cchar *spec)
         rFree(cp);
         return 0;
     }
+    //  A month of "0" means never and its other fields are not used
+    if (!smatch(cp->month, "0") &&
+        (!validField(cp->minute, 0, 59) || !validField(cp->hour, 0, 23) || !validField(cp->day, 1, 31) ||
+         !validField(cp->month, 1, 12) || !validField(cp->dayofweek, 0, 6))) {
+        rFree(buf);
+        rFree(cp);
+        return 0;
+    }
     return cp;
+}
+
+/*
+    A field is "*" or a comma separated list of values and ranges (N or N-M) within lo..hi
+ */
+static bool validField(cchar *str, int lo, int hi)
+{
+    cchar *ptr;
+    int   n;
+
+    if (smatch(str, "*")) {
+        return 1;
+    }
+    ptr = str;
+    while (1) {
+        if (!isdigit((uchar) *ptr) || (n = atoia(&ptr)) < lo || n > hi) {
+            return 0;
+        }
+        if (*ptr == '-') {
+            ptr++;
+            if (!isdigit((uchar) *ptr) || (n = atoia(&ptr)) < lo || n > hi) {
+                return 0;
+            }
+        }
+        if (*ptr == '\0') {
+            return 1;
+        }
+        if (*ptr++ != ',') {
+            return 0;
+        }
+    }
 }
 
 static void cronFree(Cron *cs)
@@ -435,7 +474,7 @@ static int64 between(int m1, int d1, int y1, int m2, int d2, int y2)
 {
     int days, m;
 
-    if (m1 < 0 || m2 < 0) {
+    if (m1 < 0 || m2 < 0 || m1 > 11 || m2 > 11) {
         return 0;
     }
     if ((m1 == m2) && (d1 == d2) && (y1 == y2)) {

@@ -1,9 +1,8 @@
 /*
     published-password.tst.c - An account with the published default password "demo" cannot log in and is reported
 
-    The 3.1 http template seeded accounts whose password was "demo", with the hashes in the source
-    distribution, made over the bare password. A device upgraded in place keeps them. The hashes here
-    are made at run time, in both that form and the password utility's, so no published hash ships.
+    Devices upgraded from 3.1 may keep "demo" accounts hashed over the bare password. The hashes are made at
+    run time, in that form and the password utility's, so no published hash ships.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

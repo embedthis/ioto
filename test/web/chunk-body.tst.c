@@ -1,11 +1,8 @@
 /*
     chunk-body.tst.c - Chunked request bodies on the wire
 
-    The server strips chunk framing in place as the body arrives, so every reader of the request
-    body sees plain data: the body reader, the line reader and the multipart upload parser. These
-    tests drive the framing itself over raw sockets: bodies split across reads at every awkward
-    point, trailer fields, a pipelined request behind the body, framing errors, and multipart
-    uploads whose boundaries straddle the chunks.
+    Drives chunk framing over raw sockets: splits at every awkward point, trailers, pipelining,
+    framing errors and multipart boundaries that straddle chunks.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

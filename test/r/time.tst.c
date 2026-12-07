@@ -267,9 +267,7 @@ static void testFormatEdgeCases()
     ttrue(str != NULL);
 }
 
-/*
-    The rejections in the date parsers and the two accessors nothing called.
- */
+//  Date parser rejections and the remaining time accessors
 static void timeCorners()
 {
     struct tm tm;

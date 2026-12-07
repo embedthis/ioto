@@ -89,7 +89,7 @@ int main(int argc, char **argv)
     //  Initialize command-line option variables
     endpoint = 0;
     event = 0;
-    trace = TRACE_FILTER;
+    trace = 0;
     background = 0;
     homeDir = 0;
     configPath = 0;
@@ -255,6 +255,12 @@ static void start(void)
     stackReset = (size_t) svalue(jsonGet(config, 0, "limits.fiberStackReset", "0"));
     rSetFiberStackLimits(stackInitial, stackMax, stackGrow, stackReset);
 
+#if ME_UNIX_LIKE
+    //  This command drops a root start to web.user, so the library must validate against that account
+    if (geteuid() == 0 && !jsonGet(config, 0, "web.user", NULL) && slen(ME_WEB_USER) > 0) {
+        jsonSetString(config, 0, "web.user", ME_WEB_USER);
+    }
+#endif
     //  Override listen endpoints if specified on command line
     if (endpoint) {
         jsonSetJsonFmt(config, 0, "web", "{listen: ['%s']}", endpoint);
@@ -279,14 +285,8 @@ static void start(void)
     }
 
     /*
-        The /test action table is unauthenticated by construction - every action is added with a
-        null role - and it dumps request headers including Authorization and Cookie, crashes the
-        process on demand, and writes uploads relative to the working directory.
-
-        It used to be registered whenever ME_DEBUG was set, which the documented "make" defaults
-        to, so building this tool the ordinary way and running it produced a server exposing all
-        of that to any unauthenticated client. Being compiled in is not a reason to be reachable:
-        it now takes an explicit --test-actions, and the test suite calls webTestInit itself.
+        The /test actions are unauthenticated and can dump credentials or crash the process,
+        so they are registered only for an explicit --test-actions, never by a debug build alone.
      */
 #if ME_WEB_TEST_ACTIONS
     if (testActions) {
@@ -307,7 +307,7 @@ static void start(void)
 #if ME_UNIX_LIKE
     //  Drop root privileges after binding to privileged ports. A setuid-root start has euid 0 only.
     if (geteuid() == 0) {
-        cchar *user = jsonGet(config, 0, "web.user", ME_WEB_USER);
+        cchar *user = jsonGet(config, 0, "web.user", NULL);
         //  No default group: an unconfigured group is the user's own, which dropPrivileges resolves
         cchar *group = jsonGet(config, 0, "web.group", NULL);
         if (user || group) {
@@ -367,6 +367,11 @@ static void setLog(Json *config)
 {
     cchar *format, *path, *sources, *types;
 
+    //  The built-in trace applies only when neither the command line nor the config defines logging
+    if (!trace && !jsonGet(config, 0, "log.path", 0) && !jsonGet(config, 0, "log.types", 0) &&
+        !jsonGet(config, 0, "log.sources", 0) && !jsonGet(config, 0, "log.format", 0)) {
+        trace = TRACE_FILTER;
+    }
     if (trace) {
         //  Use command-line trace specification
         if (rSetLog(trace, NULL, 1) < 0) {
@@ -385,10 +390,10 @@ static void setLog(Json *config)
             exit(1);
         }
         if (types || sources) {
-            rSetLogFilter(types, sources, 0);
+            rSetLogFilter(types, sources, 1);
         }
         if (format) {
-            rSetLogFormat(format, 0);
+            rSetLogFormat(format, 1);
         }
     }
 }
@@ -444,6 +449,7 @@ static void dropPrivileges(cchar *username, cchar *groupname)
     struct passwd *pwd;
     gid_t         gid;
     bool          haveGid;
+    int           logFd;
 
     pwd = NULL;
     gid = 0;
@@ -454,13 +460,7 @@ static void dropPrivileges(cchar *username, cchar *groupname)
             rError("web", "Cannot find user '%s'", username);
             exit(1);
         }
-        /*
-            An unconfigured group is the user's own primary group, not a group that happens to
-            share the user's name. Debian and Ubuntu give "nobody" the group "nogroup" and define
-            no "nobody" group at all, so assuming the latter stopped a root-started server from
-            starting on the commonest Linux family. Red Hat and the BSDs do define nobody:nobody,
-            which is why it went unnoticed.
-         */
+        //  An unconfigured group is the user's primary group (Debian has no "nobody" group)
         gid = pwd->pw_gid;
         haveGid = 1;
     }
@@ -472,9 +472,15 @@ static void dropPrivileges(cchar *username, cchar *groupname)
         gid = grp->gr_gid;
         haveGid = 1;
     }
-    /* Replace root's supplementary groups before dropping privileges. */
+    //  Replace root's supplementary groups before dropping privileges
     if (pwd ? initgroups(pwd->pw_name, INITGROUPS_GID(gid)) < 0 : (haveGid && setgroups(1, &gid) < 0)) {
         rError("web", "Cannot set supplementary groups. See error %d", errno);
+        exit(1);
+    }
+    //  The log was opened as root: give it to the runtime account so it can be reopened when rotated
+    if ((logFd = rGetLogFile()) > 2 &&
+        fchown(logFd, pwd ? pwd->pw_uid : (uid_t) -1, haveGid ? gid : (gid_t) -1) < 0) {
+        rError("web", "Cannot change log file ownership. See error %d", errno);
         exit(1);
     }
     //  Group first: after setuid the process can no longer change its group

@@ -1,10 +1,8 @@
 /*
     put.tst.c - PUT a body that scales with depth, and the first body past the limit
 
-    The body is written through the file handler to the /upload/ directory and the stored size is
-    compared with what was sent, so a truncated or padded write fails rather than a mere status
-    check passing. The over-limit case asserts both the refusal and that nothing was written: a
-    refusal that leaves a partial file behind is the disk-exhaustion path.
+    The stored size is compared with what was sent. The over-limit case asserts the refusal and that
+    no partial file is left behind.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -16,8 +14,8 @@
 /*********************************** Locals ***********************************/
 
 /*
-    KB per depth, below web.limits.upload (20MB in test/utils/agent/web.json5). A PUT body is
-    bounded by the upload limit, not by limits.body, which governs bodies the handlers buffer.
+    KB per depth, below web.limits.upload (20MB). A PUT body is bounded by the upload limit, not by
+    limits.body.
  */
 static const int SIZES_KB[] = { 1, 4, 16, 64, 256, 1024, 4096, 8192, 16384, 20000 };
 
@@ -73,8 +71,7 @@ static void testPutScaled(void)
 
 /*
     One byte past web.limits.upload. The limit is enforced on the Content-Length before the body
-    is stored, so the response is a 413 or, when the server closes the connection before the
-    client has finished writing, a transport error - and in neither case does a file appear.
+    is stored, so the response is 413 or, if the server closes early, a transport error. No file appears.
     Costs a 20 MB write, so it runs from depth 3.
  */
 static void testPutOverLimit(void)

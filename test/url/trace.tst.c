@@ -1,8 +1,7 @@
 /*
     trace.tst.c - Unit tests for the request/response tracing flags
 
-    The URL_SHOW flags and the URL_SHOW environment variable drive the diagnostic logging paths.
-    Those paths run only when tracing is enabled, so nothing else in the suite reaches them.
+    Exercises the diagnostic logging paths enabled by the URL_SHOW flags and environment variable.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

@@ -1,15 +1,8 @@
 /*
     upload-boundary.tst.c - An over-long multipart boundary must be refused, not spun on
 
-    processUploadData locates the end of a part with a scan bounded by a fixed compile-time limit,
-    but the boundary token comes from the request. A boundary at or above that limit can never be
-    matched inside it, so the scan returned "not yet" without reading, the data length came out zero,
-    and the loop repeated on an unchanged buffer. Ioto is single-threaded and fiber-scheduled, so the
-    whole server stopped answering every connection, unauthenticated.
-
-    The second case uses an in-process host with a raised header limit, because the boundary has to
-    exceed the desktop scan limit to reproduce the original spin. Port 4866 is used by this test
-    alone.
+    A boundary at or above the part scan limit can never match within the scan. The second case uses
+    an in-process host on port 4866 with a raised header limit so such a boundary can be sent.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -28,7 +21,7 @@ static char *HTTP;
 #define CONFIG_BIG                                                          \
     "{web: {documents: './site', listen: ['" BIG_ENDPOINT "'],"             \
     " limits: {header: '512K', body: '1MB'},"                               \
-    " routes: [{match: '/test/', handler: 'action'}, {}]}}"
+    " routes: [{match: '/test/', handler: 'action', upload: true}, {}]}}"
 
 /************************************ Code ************************************/
 
@@ -79,8 +72,8 @@ static void testOverLongBoundaryIsRefused(void)
 }
 
 /*
-    The original denial of service: a boundary at the part scan limit. The refusal must be prompt
-    and the server must still answer the next connection.
+    A boundary at the part scan limit. The refusal must be prompt and the server must still answer
+    the next connection.
  */
 static void testBoundaryAtScanLimitDoesNotStall(void)
 {
@@ -97,7 +90,7 @@ static void testBoundaryAtScanLimitDoesNotStall(void)
     teqi(status, 400, "A boundary at the scan limit must be refused");
     ttrue(rGetTicks() - started < 5 * TPS, "The refusal must not stall the server");
 
-    //  The server must still be answering, which it was not while the loop spun
+    //  The server must still be answering
     status = uploadWithBoundary(BIG_ENDPOINT, 70, buf, sizeof(buf));
     teqi(status, 200, "A following request must still be served");
     stopTestHost(host);

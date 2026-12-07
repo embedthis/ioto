@@ -287,9 +287,7 @@ static void testUnwritableJournal()
 
     /*
         Replace the journal with a directory so it cannot be recreated after the save. Windows
-        refuses to unlink a file that is still open, and the database holds the journal, so the
-        fixture cannot be built there. Report that rather than assert against it: the behaviour
-        under test is the save's error path, not the platform's unlink semantics.
+        cannot unlink the open journal, so the fixture is skipped there.
      */
     if (unlink("./db/store-nojnl.db.jnl") < 0 && rGetOsError() != ENOENT) {
         tinfo("Skipped: Cannot replace an open journal on this platform");

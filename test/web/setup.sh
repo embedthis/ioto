@@ -10,10 +10,8 @@ set -m
 if probe; then
     echo "Web is already running on ${ENDPOINT}"
     #
-    #   We did not start this server, so cleanup must not kill it -- a developer running one by
-    #   hand is exactly what this branch is for. Watch it instead. If it goes away mid-run every
-    #   remaining test fails against nothing, which reads as dozens of unrelated assertion
-    #   failures rather than a missing server.
+    #   We did not start this server, so cleanup must not kill it. Watch it instead so a server
+    #   that goes away mid-run is reported as such.
     #
     (
         while probe; do
@@ -30,16 +28,14 @@ elif occupied; then
 else
     echo "Starting web on ${ENDPOINT} with config: $CONFIG"
     #
-    #   --test-actions registers the /test action table the suite exercises. It is unauthenticated
-    #   by construction, so the server no longer registers it just because the build is a debug
-    #   build - the request has to be explicit, and this is the only place that makes it.
+    #   --test-actions registers the unauthenticated /test action table the suite exercises
     #
     web --config $CONFIG --test-actions --trace web.log:all:all > web.out 2>&1 &
     PID=$!
     #
     #   Wait for the server to answer before returning, so tests cannot race the startup.
-    #   Report the port as the cause if it never comes up -- an orphaned server from an
-    #   interrupted run holds the port and makes the bind fail silently.
+    #   Report the port as the cause if it never comes up: an orphaned server from an
+    #   interrupted run may hold it.
     #
     for i in $(seq 1 50); do
         if probe; then
@@ -49,9 +45,7 @@ else
             wait $PID
             status=$?
             #
-            #   A silent immediate exit is almost always the loader, not the port: on Windows a
-            #   missing DLL kills the process before main() runs and prints nothing, which is
-            #   indistinguishable from a bind failure unless the exit status is reported.
+            #   Report the exit status: on Windows a missing DLL exits silently before main()
             #
             echo "Error: web exited immediately with status ${status}" >&2
             echo "  web resolves to: $(command -v web 2>/dev/null || echo 'NOT FOUND ON PATH')" >&2

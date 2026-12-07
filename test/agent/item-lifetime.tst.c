@@ -1,14 +1,8 @@
 /*
     item-lifetime.tst.c - webWriteItem and webWriteItems send the item as it was serialized
 
-    A database item's string form is cached in the item, and the next serialization of that item
-    frees the previous one. A response helper that writes that cached string can yield on a full
-    socket, and a second request serializing the same item then frees the buffer the first is
-    still sending. The first client then receives freed memory.
-
-    Client A shrinks its receive buffer and pipelines requests without reading, so the agent's
-    write blocks and yields. Client B then requests the same item. Every one of A's bodies must
-    still equal the item's JSON.
+    An item's cached string is freed by its next serialization. Client A stalls the agent's write with a small
+    receive buffer while client B serializes the same item; every body A receives must still equal the item's JSON.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

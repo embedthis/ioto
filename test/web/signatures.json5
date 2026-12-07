@@ -177,7 +177,7 @@
         },
 
         test_11: {
-            //  Test "drop" given as a role name string -- dropped unless the user has the role
+            //  Test "drop" given as a role name string: dropped unless the user has the role
             request: {
                 type: 'object',
                 fields: {
@@ -233,7 +233,7 @@
         },
 
         test_14: {
-            //  Test hasWild -- unknown fields are passed through rather than rejected
+            //  Test hasWild: unknown fields are passed through rather than rejected
             request: {
                 type: 'object',
                 hasWild: true,
@@ -251,7 +251,7 @@
         },
 
         test_15: {
-            //  No request block at all -- strict mode must reject the request
+            //  No request block at all: strict mode must reject the request
             response: {
                 type: 'object',
             }

@@ -1,8 +1,7 @@
 /*
     api.tst.c - Unit tests for API argument guards and misuse
 
-    The module documents itself as null tolerant. These tests hold every public entry point to
-    that contract and cover the misuse paths that a well behaved caller never reaches.
+    Verifies each public entry point is null tolerant and handles misuse cleanly.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -239,7 +238,7 @@ static void testExplicitContentLength()
 }
 
 /*
-    urlWriteHeaders is idempotent -- a second call must not resend the headers
+    urlWriteHeaders is idempotent: a second call must not resend the headers
  */
 static void testWriteHeadersTwice()
 {

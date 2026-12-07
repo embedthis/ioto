@@ -1,19 +1,13 @@
 #!/bin/bash
 #
-#   verify-projects.sh -- Prove the committed makefiles are what the generator produces
+#   verify-projects.sh - Prove the committed makefiles are what the generator produces
 #
 #   Regenerates projects/gmake2 and apps/<app>/projects/gmake2 into a scratch tree and diffs them
-#   against the committed files. Any difference is a failure: either someone edited a generated file
-#   by hand, or someone changed a premake5.lua and did not regenerate.
+#   against the committed files. Any difference means a hand-edited generated file or a premake5.lua
+#   change that was not regenerated.
 #
-#   Hand edits to a generated file survive until the next regeneration and are then silently
-#   reverted. The house build output (the [CC] and [Link] tags) used to be applied after generation
-#   by ~/bin/fixmake, which made the committed files impossible to reproduce without that tool; it is
-#   now projects/house-style.lua, applied during generation, and this script is what proves it.
-#
-#   Scope is gmake2, which is what every Unix build uses. The vs2022 and xcode outputs are generated
-#   by the same premake5.lua files and are not checked here: no host in this project builds them from
-#   a check, so a diff would report generator-version drift that nobody can act on.
+#   Only gmake2 is checked. The vs2022 and xcode outputs would report generator-version drift
+#   that no check host can act on.
 #
 #   Usage: bin/verify-projects.sh
 #

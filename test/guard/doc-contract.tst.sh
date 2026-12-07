@@ -37,15 +37,14 @@ done
 #
 DEFDOCS="doc/architecture/security/security-model.md doc/releases/$VER/user-information.md include/ioto.h"
 for d in $(cat $DEFDOCS 2>/dev/null | grep -oE '\bME_[A-Z0-9_]+' | sort -u) ; do
-    grep -qE "(#if|#ifdef|#ifndef|defined\().*\b$d\b" lib/*.c include/*.h src/*.c src/cmds/*.c || \
+    grep -qE "(#if|#elif|#ifdef|#ifndef|defined\().*\b$d\b" lib/*.c include/*.h src/*.c src/cmds/*.c || \
         fail "build define $d is documented but tested by no code"
 done
 
 #
 #   3. Customer documents. Links are checked as the archive stages them: doc/releases/VERSION/* lands in doc/.
 #
-#   The README files also ship in the public repository, which carries no CRA conformity documents, so they
-#   may link only the release notes.
+#   The README files also ship in the public repository, so they may link only the release notes.
 STAGED_DOC="user-information.md|declaration-of-conformity.md|release-notes.md|sbom.json"
 PUBLIC_DOC="release-notes.md"
 DOCS="$(ls README*.md 2>/dev/null) doc/operations/claude-customer.md"

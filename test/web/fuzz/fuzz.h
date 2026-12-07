@@ -81,7 +81,7 @@ typedef struct FuzzRunner {
     jmp_buf crashJmp;           // Jump buffer for crash handling
     bool crashed;               // Crash flag
     int signal;                 // Last signal received
-    bool serverCrashed;         // Server process confirmed dead - stops fuzzing
+    bool serverCrashed;         // Server process confirmed dead: stops fuzzing
     int serverCrashReports;     // Number of server-crash reports written (bounded)
 } FuzzRunner;
 

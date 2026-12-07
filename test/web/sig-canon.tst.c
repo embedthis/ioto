@@ -1,13 +1,8 @@
 /*
     sig-canon.tst.c - The signature key comes from the same path routing used
 
-    The signature key was sliced off web->url, which parseUrl decodes but does not normalize, while
-    routing, the role gate and both handlers use the normalized web->path. A ".." segment therefore
-    selected a different signature - or none, which fails open unless web.signatures.strict is set,
-    and it is not the default - for an endpoint that ran normally.
-
-    The schema is written here and served from in-process hosts so the shared server's signatures
-    are untouched. Ports 4861 and 4862 are used by this test alone.
+    A dot-segment spelling must select the same signature as the normalized path that routing uses.
+    Uses in-process hosts on ports 4861 and 4862.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -92,9 +87,8 @@ static void testLenientKeysOffTheRoutedPath(void)
 }
 
 /*
-    A trailing ".." leaves web->path at /test/sig/controller, which has no signature of its own.
-    The un-normalized key resolved to controller.test_2 and applied that endpoint's rules to a
-    different endpoint; the routed path has none, so strict mode must refuse.
+    A trailing ".." leaves web->path at /test/sig/controller, which has no signature of its own, so
+    strict mode must refuse.
  */
 static void testTrailingDotDotSelectsNoSignature(void)
 {

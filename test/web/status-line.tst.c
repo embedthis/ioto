@@ -1,15 +1,8 @@
 /*
     status-line.tst.c - Request-line validation and response status-line framing
 
-    The request line used to be split with stok on " \t", which skips runs of delimiters, and the
-    version token was taken up to the CR and echoed verbatim as the first token of every response.
-    A bare LF is not a CR, so a version token could carry one and split the response: the client
-    received an attacker-authored response ahead of the server's own. Separately, chunked framing was
-    selected purely on an unknown length, so an HTTP/1.0 response carried Transfer-Encoding and hex
-    chunk sizes that a genuine 1.0 client reads as body content.
-
-    These run over raw sockets: the point is the bytes on the wire, not what a client library would
-    let us express.
+    The response status line is always the server's own and carries no bare LF, and an HTTP/1.0
+    response is never chunked. Runs over raw sockets.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -124,8 +117,7 @@ static void testUnknownVersionRefused(void)
 }
 
 /*
-    The response splitting regression. A bare LF in the version token used to land in the status
-    line, so a recipient that honours a lone LF read an entire attacker-authored response first.
+    Response splitting: a bare LF in the version token must not reach the status line.
  */
 static void testNoResponseSplitting(void)
 {

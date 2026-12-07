@@ -481,7 +481,7 @@ static void testEnterTimeout(void)
     cannot do it on the caller's behalf, because setjmp's frame must still be live when longjmp
     fires. The handlers in fiber.c longjmp into that buffer when a fiber faults.
 
-    web/src/http.c is the real user of this, guarded by its "web.fiberBlocks" setting:
+    The web server uses it this way, guarded by its "web.fiberBlocks" setting:
 
         rStartFiberBlock();
         blockResult = setjmp(rGetFiber()->jmpbuf);
@@ -540,7 +540,7 @@ static void testFiberBlock(void)
     fault must never run.
 
     This is the only path that reaches fiberSignalHandler and the exception half of
-    guardPageHandler, so without it those stay at zero however much else is covered.
+    guardPageHandler.
  */
 static volatile int blockFaultReached;
 static volatile int blockFaultCaught;
@@ -558,9 +558,7 @@ static void faultingFiber(void *data)
 
     if (blockResult == 0) {
         blockFaultReached = 1;
-        /*
-            Deliberate null dereference. The handler longjmps back to the setjmp above.
-         */
+        //  Deliberate null dereference. The handler longjmps back to the setjmp above.
         *bad = 42;
         blockFaultAfter = 1;
     } else {
@@ -591,14 +589,10 @@ static void testFiberBlockCatchesFault(void)
 
     teqi(blockFaultReached, 1);
 
-    /*
-        setjmp returned the signal number, not zero, so the fault was delivered as an exception.
-     */
+    //  setjmp returned the signal number, not zero, so the fault was delivered as an exception.
     ttrue(blockFaultCaught != 0, "A fault inside an armed block must return through setjmp");
 
-    /*
-        And the statement after the fault never executed.
-     */
+    //  And the statement after the fault never executed.
     teqi(blockFaultAfter, 0);
 }
 
@@ -614,9 +608,7 @@ static void abortingFiber(void *data)
     rSignalSync("abort-signal", "aborting");
     rAbortFiber();
 
-    /*
-        Unreachable. If rAbortFiber ever returns, this makes it visible.
-     */
+    //  Unreachable. If rAbortFiber ever returns, this makes it visible.
     (*count) += 100;
 }
 
@@ -639,9 +631,7 @@ static void testAbortFiber(void)
     tmatch(result, "aborting");
     rWatchOff("abort-signal", (RWatchProc) rResumeFiber, rGetFiber());
 
-    /*
-        Let the abort complete. The fiber ran once and the tail never executed.
-     */
+    //  Let the abort complete. The fiber ran once and the tail never executed.
     rSleep(20);
     teqi(count, 1);
 
@@ -668,9 +658,7 @@ static void testStackSizeClamping(void)
     size = rGetFiberStackSize();
     teqz(size, original);
 
-    /*
-        Below the minimum: clamped up, not accepted and not rejected.
-     */
+    //  Below the minimum: clamped up, not accepted and not rejected.
     rSetFiberStackSize(1024);
     size = rGetFiberStackSize();
     ttrue(size > 1024);
@@ -698,15 +686,11 @@ static void testFiberLimits(void)
     rc = rSetFiberLimits(0, 0, -1);
     teqi(rc, R_ERR_BAD_ARGS);
 
-    /*
-        A rejected call changes nothing.
-     */
+    //  A rejected call changes nothing.
     rGetFiberStats(NULL, &prior, NULL, NULL, NULL, NULL, NULL);
     teqi(prior, max);
 
-    /*
-        poolMax cannot exceed the fiber maximum.
-     */
+    //  poolMax cannot exceed the fiber maximum.
     prior = rSetFiberLimits(4, 1, 100);
     teqi(prior, max);
     rGetFiberStats(NULL, &prior, NULL, &poolMax, &poolMin, NULL, NULL);
@@ -714,9 +698,7 @@ static void testFiberLimits(void)
     teqi(poolMax, 4);
     teqi(poolMin, 1);
 
-    /*
-        A maximum of zero means unlimited, so poolMax is left alone.
-     */
+    //  A maximum of zero means unlimited, so poolMax is left alone.
     prior = rSetFiberLimits(0, 2, 7);
     teqi(prior, 4);
     rGetFiberStats(NULL, &prior, NULL, &poolMax, &poolMin, NULL, NULL);
@@ -738,17 +720,13 @@ static void testFiberLimitReached(void)
 
     rGetFiberStats(&active, &max, NULL, &poolMax, &poolMin, NULL, NULL);
 
-    /*
-        Set the ceiling to exactly what is in use, so the next allocation has nowhere to go.
-     */
+    //  Set the ceiling to exactly what is in use, so the next allocation has nowhere to go.
     rSetFiberLimits(active, poolMin, poolMax);
 
     fiber = rAllocFiber("over-limit", simpleFiber, NULL);
     tnull(fiber);
 
-    /*
-        One more slot is enough for the allocation to succeed again.
-     */
+    //  One more slot is enough for the allocation to succeed again.
     rSetFiberLimits(active + 1, poolMin, poolMax);
     fiber = rAllocFiber("within-limit", simpleFiber, NULL);
     tnotnull(fiber);
@@ -773,14 +751,10 @@ static void testFiberStats(void)
     ttrue(poolMax >= 0);
     ttrue(poolMin >= 0);
 
-    /*
-        Every fiber this file has run was either taken from the pool or newly allocated.
-     */
+    //  Every fiber this file has run was either taken from the pool or newly allocated.
     ttrue(hits + misses > 0);
 
-    /*
-        Asking for nothing is not an error.
-     */
+    //  Asking for nothing is not an error.
     rGetFiberStats(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 
     active = -1;

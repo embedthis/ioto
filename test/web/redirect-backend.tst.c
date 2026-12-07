@@ -69,10 +69,38 @@ static void testRedirectsIndependentOfBackend(void)
     stopTestHost(host);
 }
 
+/*
+    Without web.name, a path-only redirect target must stay relative. Behind a TLS proxy the backend's
+    scheme, address and port are not the client's, and naming them leaks the backend and downgrades to http.
+ */
+static void testPathRedirectRelativeWithoutName(void)
+{
+    WebHost *host;
+    char    loc[1024];
+
+    host = startTestHost("{web: {documents: './site', listen: ['" ENDPOINT "'], proxies: ['127.0.0.1'],"
+                         " redirect: [{from: '/old', to: '/new?a=1#top', status: 302},"
+                         " {from: '/away', to: 'https://other.example/x', status: 302}],"
+                         " routes: [{match: '/moved', redirect: '/new'}, {}]}}");
+    if (!host) {
+        return;
+    }
+    teqi(location("/old", loc, sizeof(loc)), 302);
+    tmatch(loc, "/new?a=1#top", "A host redirect to a path must be a relative reference");
+
+    teqi(location("/moved", loc, sizeof(loc)), 302);
+    tmatch(loc, "/new", "A route redirect to a path must be a relative reference");
+
+    teqi(location("/away", loc, sizeof(loc)), 302);
+    tmatch(loc, "https://other.example/x", "An absolute target is kept");
+    stopTestHost(host);
+}
+
 static void fiberMain(void *arg)
 {
     if (setup(NULL, NULL)) {
         testRedirectsIndependentOfBackend();
+        testPathRedirectRelativeWithoutName();
     }
     rStop();
 }

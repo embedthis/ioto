@@ -133,10 +133,7 @@ PUBLIC void rSetState(int state)
 #endif
 }
 
-/*
-    These three are declared unconditionally, so they must be defined unconditionally. A platform
-    that cannot provide the behaviour says so at runtime rather than leaving the linker to say it.
- */
+//  Always defined: unsupported platforms fail at runtime rather than at link time
 PUBLIC int rDaemonize(void)
 {
 #if ME_UNIX_LIKE
@@ -402,10 +399,7 @@ PUBLIC void rAddNullToBuf(RBuf *bp)
         return;
     }
     if (bp->end >= bp->endbuf) {
-        /*
-            Reclaim or grow for the terminator without discarding data. At ME_R_MAX_BUF, allow one extra terminator
-            byte.
-         */
+        //  Reclaim or grow for the terminator without discarding data. At ME_R_MAX_BUF, allow one extra byte.
         if (bp->start > bp->buf) {
             rCompactBuf(bp);
         }
@@ -416,9 +410,7 @@ PUBLIC void rAddNullToBuf(RBuf *bp)
     *((char*) bp->end) = (char) '\0';
 }
 
-/*
-    Add exactly one byte of capacity, ignoring the growth ceiling. Used only to hold the terminator.
- */
+//  Add one byte of capacity, ignoring the growth ceiling. Used only to hold the terminator.
 static int growBufForNull(RBuf *bp)
 {
     char   *newbuf;
@@ -745,11 +737,7 @@ PUBLIC char *rBufToStringAndFree(RBuf *bp)
     if (!bp) {
         return NULL;
     }
-    /*
-        Compact before terminating. rAddNullToBuf writes at bp->end without advancing it, so a
-        terminator written first is left behind by the compacting memmove and the returned string
-        runs on past its data for any buffer whose start was advanced.
-     */
+    //  Compact before terminating: rAddNullToBuf does not advance bp->end, so the memmove would leave it behind
     rCompactBuf(bp);
     rAddNullToBuf(bp);
     s = bp->buf;
@@ -809,7 +797,23 @@ typedef struct Watch {
     cvoid *data;
 } Watch;
 
+/*
+    A queued rSignal delivery. It carries the watcher's identity by value so a watcher removed
+    before the event runs is not invoked and its freed Watch is never read.
+ */
+typedef struct WatchSignal {
+    char *name;
+    RWatchProc proc;
+    cvoid *data;
+} WatchSignal;
+
 static RHash *watches;
+
+/*
+    Events taken off the main list by rRunEvents that have not run yet. Kept here, not on the
+    stack, so rStopEvent can still reach an event that is due but not yet run.
+ */
+static Event *dueEvents;
 
 /********************************** Forwards **********************************/
 
@@ -817,6 +821,7 @@ static void freeEvent(Event *ep);
 static REvent getNextID(void);
 static void linkEvent(Event *ep);
 static Event *lookupEvent(REvent id, Event **priorp);
+static Event *unlinkEvent(Event **list, REvent id);
 
 /************************************ Code ************************************/
 
@@ -843,6 +848,10 @@ PUBLIC void rTermEvents(void)
         np = ep->next;
         freeEvent(ep);
     }
+    for (ep = dueEvents; ep; ep = np) {
+        np = ep->next;
+        freeEvent(ep);
+    }
     for (ITERATE_NAME_DATA(watches, name, list)) {
         for (ITERATE_ITEMS(list, watch, next)) {
             rFree(watch);
@@ -853,6 +862,7 @@ PUBLIC void rTermEvents(void)
     rTermLock(&eventLock);
     watches = 0;
     events = 0;
+    dueEvents = 0;
 }
 
 /*
@@ -913,24 +923,40 @@ PUBLIC REvent rStartFastEvent(REventProc proc, void *arg, Ticks delay)
 
 PUBLIC int rStopEvent(REvent id)
 {
-    Event *ep, *prior;
+    Event *ep;
 
     if (id == 0) {
         return R_ERR_CANT_FIND;
     }
     rLock(&eventLock);
-    if ((ep = lookupEvent(id, &prior)) != 0) {
-        if (ep == events) {
-            events = ep->next;
-        } else if (prior) {
-            prior->next = ep->next;
-        }
-        rUnlock(&eventLock);
+    if ((ep = unlinkEvent(&events, id)) == 0) {
+        //  Due in the current rRunEvents pass but not yet run
+        ep = unlinkEvent(&dueEvents, id);
+    }
+    rUnlock(&eventLock);
+    if (ep) {
         freeEvent(ep);
         return 0;
     }
-    rUnlock(&eventLock);
     return R_ERR_CANT_FIND;
+}
+
+static Event *unlinkEvent(Event **list, REvent id)
+{
+    Event *ep, *prior;
+
+    for (prior = 0, ep = *list; ep; prior = ep, ep = ep->next) {
+        if (ep->id == id) {
+            if (prior) {
+                prior->next = ep->next;
+            } else {
+                *list = ep->next;
+            }
+            ep->next = 0;
+            return ep;
+        }
+    }
+    return 0;
 }
 
 PUBLIC int rRunEvent(REvent id)
@@ -984,8 +1010,7 @@ PUBLIC bool rLookupEvent(REvent id)
 
 PUBLIC Ticks rRunEvents(void)
 {
-    Event      *ep, *next, *prior;
-    Event      *dueList, *dueTail;
+    Event      *ep, *next, *prior, *dueTail;
     Ticks      now, deadline;
     REventProc proc;
     RFiber     *fiber;
@@ -999,8 +1024,8 @@ PUBLIC Ticks rRunEvents(void)
         Build a list of due events while holding the lock
      */
     rLock(&eventLock);
-    dueList = NULL;
-    dueTail = NULL;
+    //  Append, in case a fast event re-entered the loop
+    for (dueTail = dueEvents; dueTail && dueTail->next; dueTail = dueTail->next) { }
     prior = NULL;
 
     for (ep = events; ep; ep = next) {
@@ -1018,7 +1043,7 @@ PUBLIC Ticks rRunEvents(void)
                 dueTail->next = ep;
                 dueTail = ep;
             } else {
-                dueList = dueTail = ep;
+                dueEvents = dueTail = ep;
             }
         } else {
             deadline = min(ep->when, deadline);
@@ -1030,8 +1055,17 @@ PUBLIC Ticks rRunEvents(void)
     /*
         Execute due events without holding lock
      */
-    for (ep = dueList; ep; ep = next) {
-        next = ep->next;
+    for (;;) {
+        //  Pop under the lock: a running event may stop any later due event
+        rLock(&eventLock);
+        if ((ep = dueEvents) != 0) {
+            dueEvents = ep->next;
+            ep->next = 0;
+        }
+        rUnlock(&eventLock);
+        if (!ep) {
+            break;
+        }
         arg = ep->arg;
 
         if (ep->fast) {
@@ -1174,12 +1208,10 @@ PUBLIC void rWatch(cchar *name, RWatchProc proc, void *data)
             }
         }
     }
-#ifndef __clang_analyzer__
     watch = rAllocType(Watch);
     watch->proc = proc;
     watch->data = data;
     rPushItem(list, watch);
-#endif
 }
 
 PUBLIC void rWatchOff(cchar *name, RWatchProc proc, void *data)
@@ -1192,19 +1224,29 @@ PUBLIC void rWatchOff(cchar *name, RWatchProc proc, void *data)
         for (ITERATE_ITEMS(list, watch, next)) {
             if (watch->proc == proc && watch->data == data) {
                 rRemoveItemAt(list, (int) next);
-#ifndef __clang_analyzer__
-                // Clang analyzer incorrectly complains about this
                 rFree(watch);
-#endif
                 break;
             }
         }
     }
 }
 
-static void signalFiber(Watch *watch)
+static void signalFiber(WatchSignal *signal)
 {
-    watch->proc(watch->data, NULL);
+    RList *list;
+    Watch *watch;
+    uint  next;
+
+    if ((list = rLookupName(watches, signal->name)) != 0) {
+        for (ITERATE_ITEMS(list, watch, next)) {
+            if (watch->proc == signal->proc && watch->data == signal->data) {
+                watch->proc(watch->data, NULL);
+                break;
+            }
+        }
+    }
+    rFree(signal->name);
+    rFree(signal);
 }
 
 /*
@@ -1213,13 +1255,18 @@ static void signalFiber(Watch *watch)
  */
 PUBLIC void rSignal(cchar *name)
 {
-    RList *list;
-    Watch *watch;
-    uint  next;
+    RList       *list;
+    Watch       *watch;
+    WatchSignal *signal;
+    uint        next;
 
     if ((list = rLookupName(watches, name)) != 0) {
         for (ITERATE_ITEMS(list, watch, next)) {
-            rStartEvent((RFiberProc) signalFiber, watch, 0);
+            signal = rAllocType(WatchSignal);
+            signal->name = sclone(name);
+            signal->proc = watch->proc;
+            signal->data = watch->data;
+            rStartEvent((REventProc) signalFiber, signal, 0);
         }
     }
 }
@@ -1318,6 +1365,16 @@ static void restoreFiberSignalHandlers(void);
 #if ME_FIBER_GUARD_PAD
 static void checkFiberGuard(RFiber *fiber);
 #endif
+#if ME_FIBER_VM_STACK && !ME_FIBER_GROWABLE_STACK
+    #define FIBER_VM_PAD R_FIBER_GUARD_SIZE
+#else
+    #define FIBER_VM_PAD 0
+#endif
+#if ME_FIBER_VM_STACK
+    #define FIBER_GUARD(fiber) ((char*) (fiber)->stack)
+#else
+    #define FIBER_GUARD(fiber) ((fiber)->guard)
+#endif
 
 #if ME_FIBER_GROWABLE_STACK
 static int allocGuardedStack(RFiberStack *info, size_t initialSize, size_t maxSize);
@@ -1352,10 +1409,8 @@ PUBLIC int rInitFibers(void)
         return R_ERR_CANT_ALLOCATE;
     }
     /*
-        The main fiber runs on the thread's own stack, so its extent is derived from the address of
-        a local. The arithmetic goes through uintptr_t deliberately: written as pointer arithmetic
-        on &base the compiler reads it as indexing that one int, and -Warray-bounds reports the
-        offset as out of bounds.
+        The main fiber stack extent is derived from a local's address. Use uintptr_t arithmetic:
+        pointer arithmetic on &base triggers -Warray-bounds.
      */
     stackBase = (uintptr_t) &base;
     if (uctx_setstack(context, (char*) (stackBase + 64 - ME_MAIN_STACK), ME_MAIN_STACK) < 0) {
@@ -1494,7 +1549,8 @@ static RFiber *allocNewFiber(void)
     }
     memset(fiber, 0, size);
     if (uctx_needstack()) {
-        fiber->stack = rAllocVirt(fiberInitialStack);
+        //  The pad occupies the lowest bytes of the allocation, below the usable stack
+        fiber->stack = rAllocVirt(fiberInitialStack + FIBER_VM_PAD);
         if (!fiber->stack) {
             rFree(fiber);
             rAllocException(R_MEM_STACK, fiberInitialStack);
@@ -1521,7 +1577,8 @@ static RFiber *allocNewFiber(void)
 #if ME_FIBER_GROWABLE_STACK
     fiber->stackId = VALGRIND_STACK_REGISTER(fiber->stackInfo.usable, fiber->stackInfo.top);
 #else
-    fiber->stackId = VALGRIND_STACK_REGISTER(fiber->stack, (char*) fiber->stack + fiberInitialStack);
+    fiber->stackId = VALGRIND_STACK_REGISTER(fiber->stack + FIBER_VM_PAD,
+                                             fiber->stack + FIBER_VM_PAD + fiberInitialStack);
 #endif
 #endif
 #if ME_FIBER_ALLOC_DEBUG
@@ -1531,7 +1588,7 @@ static RFiber *allocNewFiber(void)
     }
 #else
     if (fiber->stack) {
-        memset(fiber->stack, 0, fiberInitialStack);
+        memset(fiber->stack, 0, fiberInitialStack + FIBER_VM_PAD);
     }
 #endif
 #endif
@@ -1565,7 +1622,7 @@ static int initFiberContext(RFiber *fiber, RFiberProc function, cvoid *data)
         rc = uctx_setstack(context, uctx_needstack() ? fiber->stackInfo.usable : NULL,
                            uctx_needstack() ? fiber->stackInfo.committed : fiberInitialStack);
 #else
-        rc = uctx_setstack(context, uctx_needstack() ? fiber->stack : NULL, fiberInitialStack);
+        rc = uctx_setstack(context, uctx_needstack() ? fiber->stack + FIBER_VM_PAD : NULL, fiberInitialStack);
 #endif
         if (rc < 0) {
             rError("runtime", "Cannot set fiber stack");
@@ -1579,7 +1636,7 @@ static int initFiberContext(RFiber *fiber, RFiberProc function, cvoid *data)
     //  For pooled fibers, context is alive and will return from rYieldFiber when resumed
     fiber->pooled = 0;
 #if ME_FIBER_GUARD_PAD
-    memset(fiber->guard, R_STACK_GUARD_CHAR, sizeof(fiber->guard));
+    memset(FIBER_GUARD(fiber), R_STACK_GUARD_CHAR, R_FIBER_GUARD_SIZE);
 #endif
     return 0;
 }
@@ -1599,7 +1656,7 @@ static void freeFiberMemory(RFiber *fiber)
     freeGuardedStack(&fiber->stackInfo);
 #elif ME_FIBER_VM_STACK
     if (fiber->stack) {
-        rFreeVirt(fiber->stack, fiberInitialStack);
+        rFreeVirt(fiber->stack, fiberInitialStack + FIBER_VM_PAD);
         fiber->stack = NULL;
     }
 #endif
@@ -1617,12 +1674,12 @@ static void checkFiberGuard(RFiber *fiber)
         return;
     }
     diff = 0;
-    for (i = 0; i < sizeof(fiber->guard); i++) {
-        diff |= (uchar) ((uchar) fiber->guard[i] ^ R_STACK_GUARD_CHAR);
+    for (i = 0; i < R_FIBER_GUARD_SIZE; i++) {
+        diff |= (uchar) ((uchar) FIBER_GUARD(fiber)[i] ^ R_STACK_GUARD_CHAR);
     }
     if (diff) {
 
-        memset(fiber->guard, R_STACK_GUARD_CHAR, sizeof(fiber->guard));
+        memset(FIBER_GUARD(fiber), R_STACK_GUARD_CHAR, R_FIBER_GUARD_SIZE);
         rError("fiber", "Stack overflow detected. Increase the fiber stack size from %zd bytes", fiberInitialStack);
         rAllocException(R_MEM_STACK, fiberInitialStack);
     }
@@ -2267,9 +2324,7 @@ static LONG WINAPI guardPageVEH(PEXCEPTION_POINTERS info)
     void        *faultAddr;
     DWORD       code;
 
-    /*
-        Only the runtime thread may access fiber state or unwind through its jump buffers.
-     */
+    //  Only the runtime thread may access fiber state or unwind through its jump buffers
     if (rIsForeignThread()) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -2458,9 +2513,7 @@ static void restoreFiberSignalHandlers(void)
     #define R_CASE_MATTERS 1
 #endif
 
-/*
-    Use 64-bit stat so Windows accepts files larger than 2GB.
- */
+//  Use 64-bit stat so Windows accepts files larger than 2GB
 #if ME_WIN_LIKE
 typedef struct _stat64 FileInfo;
     #define fileStat _stat64
@@ -2472,9 +2525,7 @@ typedef struct stat FileInfo;
 static RHash *directories;
 
 #if ME_WIN_LIKE
-/*
-    Keep find data per enumeration so recursive walks preserve parent entries.
- */
+//  Keep find data per enumeration so recursive walks preserve parent entries
 typedef struct DirList {
     HANDLE handle;
     WIN32_FIND_DATA data;
@@ -2530,7 +2581,7 @@ PUBLIC ssize rGetFileSize(cchar *path)
 {
     FileInfo info;
 
-    if (fileStat(path, &info) < 0) {
+    if (!path || fileStat(path, &info) < 0) {
         return R_ERR_CANT_FIND;
     }
     return (ssize) info.st_size;
@@ -2540,7 +2591,7 @@ PUBLIC bool rFileExists(cchar *path)
 {
     FileInfo info;
 
-    return fileStat(path, &info) == 0 ? 1 : 0;
+    return path && fileStat(path, &info) == 0 ? 1 : 0;
 }
 
 PUBLIC ssize rCopyFile(cchar *from, cchar *to, int mode)
@@ -2586,9 +2637,7 @@ PUBLIC int rAccessFile(cchar *path, int mode)
     if (stat((char*) path, &sbuf) < 0) {
         return -1;
     }
-    /*
-        These file systems have no users or groups, so the owner permission bits answer for every caller.
-     */
+    //  These file systems have no users or groups, so the owner permission bits answer for every caller
     if (((mode & R_OK) && !(sbuf.st_mode & S_IRUSR)) ||
         ((mode & W_OK) && !(sbuf.st_mode & S_IWUSR)) ||
         ((mode & X_OK) && !(sbuf.st_mode & S_IXUSR))) {
@@ -2916,14 +2965,7 @@ static int dirWalk(cchar *dir, ssize offset, cchar *file, cchar *pattern, RWalkD
     }
     rc = count;
 
-    /*
-        Single exit. A callback that returns negative aborts the walk, and these three
-        allocations - the directory handle above all - must be released on that path too.
-        They were not: an aborted walk leaked the open directory handle, the joined path and the
-        pattern buffer, once per level of recursion. rGetFilesEx's own callback returns
-        R_ERR_MEMORY when rAddItem fails, so the leak was reachable from shipped code, and on a
-        device with a small descriptor limit repeated aborts exhaust it.
-     */
+    //  Single exit so an aborted walk (negative callback result) also releases these allocations
 done:
     closeDirList(handle);
     if (path != dir) {
@@ -3132,9 +3174,7 @@ static bool matchFile(cchar *path, cchar *pattern, RHash **failed)
     return rc;
 }
 
-/*
-    Cache failed suffix pairs to avoid repeated ** searches. Allocate only on backtracking.
- */
+//  Cache failed suffix pairs to avoid repeated ** searches. Allocate only on backtracking.
 static bool matchFileOnce(cchar *path, cchar *pattern, RHash **failed)
 {
     char key[48];
@@ -3417,10 +3457,8 @@ PUBLIC char *rGetRealPath(cchar *path)
     return rc < 0 ? 0 : sclone(buf);
 #else
     /*
-        realpath writes up to PATH_MAX, which is 4096 on Linux against an ME_MAX_FNAME of 256, so a
-        caller-supplied buffer of that size is overrun by any longer resolved path. glibc's fortify
-        headers warn about exactly this. Let realpath allocate instead: the result comes from
-        malloc, so it is released with free and not rFree.
+        realpath writes up to PATH_MAX, which can exceed ME_MAX_FNAME, so let it allocate.
+        The result comes from malloc and is released with free, not rFree.
      */
     if ((resolved = realpath(path, NULL)) == NULL) {
         return 0;
@@ -3524,12 +3562,7 @@ PUBLIC int rBackupFile(cchar *path, int count)
         return R_ERR_BAD_ARGS;
     }
     scopy(base, sizeof(base), path);
-    /*
-        The extension is the last dot in the file name, not in the whole path. Searching the whole
-        path meant any dot in a directory component was taken as the extension: ".test/trace" split
-        into an empty base and an extension of "test/trace", and the backup was written to
-        "-0.test/trace".
-     */
+    //  The extension is the last dot in the file name, not in a directory component
     if ((ext = lastSep(base)) == 0) {
         ext = base;
     }
@@ -3751,11 +3784,7 @@ PUBLIC char *rGetFilePath(cchar *path)
             dir = token;
         }
         if (cp) {
-            /*
-                The token syntax is "/"-delimited, as the split above says, and the remainder is
-                the caller's own text. Substitute the token and leave the separator alone rather
-                than swapping the native one in mid-path.
-             */
+            //  Substitute the token but keep the caller's separators rather than inserting a native one mid-path
             dlen = slen(dir);
             result = sjoin(dir, (dlen && issep(dir[dlen - 1])) ? "" : "/", &cp[1], NULL);
         } else {
@@ -4010,10 +4039,7 @@ PUBLIC RName *rAddDuplicateName(RHash *hash, cchar *name, void *ptr, int flags)
     return np;
 }
 
-/*
-    These wrappers allocate before calling rAddName. rAddName takes ownership only when it succeeds,
-    so each must free its clones when it returns null or the allocation is lost.
- */
+//  rAddName takes ownership only on success, so these wrappers free their clones on failure
 PUBLIC RName *rAddNameSubstring(RHash *hash, cchar *name, size_t nameSize, char *value, size_t valueSize)
 {
     RName *np;
@@ -4481,7 +4507,6 @@ PUBLIC RList *rAllocList(int len, int flags)
     if (len > 0) {
         if (len > (int) (INT_MAX / sizeof(void*))) {
             rAllocException(R_MEM_FAIL, (size_t) len * sizeof(void*));
-            //  The list header was already allocated above
             rFree(lp);
             return 0;
         }
@@ -4592,11 +4617,7 @@ PUBLIC int rInsertItemAt(RList *lp, int index, cvoid *item)
     void **items;
     int  i, rc;
 
-    /*
-        index >= INT_MAX must be refused here: "index + 1" below overflows, rGrowList reads the
-        wrapped negative as "already large enough" and returns success without growing, and the
-        store then writes past the array. rSetItem carries the same guard.
-     */
+    //  Refuse index >= INT_MAX: "index + 1" would overflow and rGrowList would not grow the array
     if (!lp || lp->capacity < 0 || lp->length < 0 || index < 0 || index >= INT_MAX) {
         return R_ERR_BAD_ARGS;
     }
@@ -4956,6 +4977,7 @@ static char                  *logFormat;                  /* Log line format */
 static int                   logFd = -1;                  /* stdout */
 static volatile sig_atomic_t logAllRequested;             /* Signal request to enable all logging */
 static ssize                 logSize;                     /* Bytes in the current log file */
+static ssize                 logBase;                     /* Log size at the last failed rotation */
 static ssize                 logMaxSize = ME_R_LOG_SIZE;  /* Rotate the log file at this size. Zero disables rotation */
 static int                   logBackups = ME_R_LOG_COUNT; /* Number of rotated log files to keep */
 static bool                  rTimeouts = 1;               /* Enable timeouts */
@@ -5190,6 +5212,13 @@ PUBLIC void rSetLogFilter(cchar *types, cchar *sources, bool force)
     }
     rAddName(logTypes, "raw", "1", R_STATIC_NAME | R_STATIC_VALUE);
 
+    //  An omitted half keeps its documented default rather than matching nothing
+    if (!types) {
+        types = "error,info";
+    }
+    if (!sources) {
+        sources = "all";
+    }
     seps = "[], \"\t";
     buf = sclone(types);
 
@@ -5244,6 +5273,7 @@ static int openLog(cchar *path)
     lseek(logFd, 0, SEEK_END);
 #endif
     logSize = (fstat(logFd, &info) == 0) ? (ssize) info.st_size : 0;
+    logBase = 0;
     return 0;
 }
 
@@ -5256,9 +5286,7 @@ static void closeLog(void)
     logSize = 0;
 }
 
-/*
-    Rotate at the size limit. Drop failed log writes because logging cannot report its own failure.
- */
+//  Rotate at the size limit. Drop failed log writes because logging cannot report its own failure.
 static void writeLog(cchar *msg, size_t len)
 {
     off_t pos;
@@ -5268,7 +5296,7 @@ static void writeLog(cchar *msg, size_t len)
         if ((pos = lseek(logFd, 0, SEEK_CUR)) >= 0) {
             logSize = (ssize) pos;
         }
-        if (logMaxSize > 0 && logSize >= logMaxSize) {
+        if (logMaxSize > 0 && logSize - logBase >= logMaxSize) {
             rBackupLog();
         }
     }
@@ -5325,22 +5353,81 @@ PUBLIC bool rEmitLog(cchar *type, cchar *source)
     return 1;
 }
 
-/* Escape log control bytes as \xNN, retaining newline, tab and line-ending CR. Copy UTF-8 unchanged. */
+/*
+    Return the length of the well-formed UTF-8 sequence at text, or 0 if it is not one.
+    Set *code to the code point.
+ */
+static int utf8Length(cchar *text, uint *code)
+{
+    uchar c;
+    uint  cp, min;
+    int   i, len;
+
+    c = (uchar) text[0];
+    if (c >= 0xc2 && c <= 0xdf) {
+        len = 2;
+        cp = c & 0x1f;
+        min = 0x80;
+    } else if (c >= 0xe0 && c <= 0xef) {
+        len = 3;
+        cp = c & 0x0f;
+        min = 0x800;
+    } else if (c >= 0xf0 && c <= 0xf4) {
+        len = 4;
+        cp = c & 0x07;
+        min = 0x10000;
+    } else {
+        return 0;
+    }
+    for (i = 1; i < len; i++) {
+        c = (uchar) text[i];
+        if ((c & 0xc0) != 0x80) {
+            return 0;
+        }
+        cp = (cp << 6) | (c & 0x3f);
+    }
+    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        return 0;
+    }
+    *code = cp;
+    return len;
+}
+
+/*
+    Escape log control bytes as \xNN, retaining newline, tab and line-ending CR. The backslash is escaped so
+    a literal escape in logged data cannot pass for an escaped byte. Well-formed UTF-8 is copied unchanged
+    except C1 controls and the Unicode line and paragraph separators. Bytes that are not well-formed UTF-8
+    are escaped.
+ */
 static void putLogText(RBuf *buf, cchar *text)
 {
     static cchar hex[] = "0123456789abcdef";
     cchar        *cp, *start;
+    uint         code;
     uchar        c;
+    int          i, len;
 
     for (start = cp = text; (c = (uchar) * cp) != '\0'; cp++) {
-        if ((c >= 0x20 && c != 0x7f) || c == '\n' || c == '\t' || (c == '\r' && cp[1] == '\n')) {
+        if ((c >= 0x20 && c < 0x7f && c != '\\') || c == '\n' || c == '\t' || (c == '\r' && cp[1] == '\n')) {
             continue;
         }
+        if (c >= 0x80 && (len = utf8Length(cp, &code)) > 0) {
+            if (code > 0x9f && code != 0x2028 && code != 0x2029) {
+                cp += len - 1;
+                continue;
+            }
+        } else {
+            len = 1;
+        }
         rPutBlockToBuf(buf, start, (size_t) (cp - start));
-        rPutCharToBuf(buf, '\\');
-        rPutCharToBuf(buf, 'x');
-        rPutCharToBuf(buf, hex[c >> 4]);
-        rPutCharToBuf(buf, hex[c & 0xf]);
+        for (i = 0; i < len; i++) {
+            c = (uchar) cp[i];
+            rPutCharToBuf(buf, '\\');
+            rPutCharToBuf(buf, 'x');
+            rPutCharToBuf(buf, hex[c >> 4]);
+            rPutCharToBuf(buf, hex[c & 0xf]);
+        }
+        cp += len - 1;
         start = cp + 1;
     }
     rPutBlockToBuf(buf, start, (size_t) (cp - start));
@@ -5422,22 +5509,39 @@ PUBLIC RBuf *rFormatLog(RBuf *buf, cchar *type, cchar *source, cchar *msg)
 PUBLIC void rBackupLog(void)
 {
     struct stat info;
+#if !ME_WIN_LIKE
+    int         prior;
+#endif
 
     if (logFd <= 2 || !logPath || fstat(logFd, &info) != 0) {
         return;
     }
-    if (logMaxSize <= 0 || info.st_size < logMaxSize) {
-        logSize = (ssize) info.st_size;
+    logSize = (ssize) info.st_size;
+    if (logMaxSize <= 0 || logSize - logBase < logMaxSize) {
         return;
     }
+    //  If the rotation fails, wait another size interval before retrying
+    logBase = logSize;
+#if ME_WIN_LIKE
+    //  Windows cannot rename an open file
     closeLog();
     rBackupFile(logPath, logBackups);
     if (openLog(logPath) < 0) {
-        // Failed to reopen log file after backup
-        logFd = 2;  // Fall back to stderr
-    } else if (logSize >= logMaxSize) {
-        // After a failed rotation, wait another size interval before retrying.
-        logSize = 0;
+        logFd = 2;
+        return;
+    }
+#else
+    //  Keep the open log until its replacement is open, so a failed rotation keeps logging to it
+    prior = logFd;
+    rBackupFile(logPath, logBackups);
+    if (openLog(logPath) < 0) {
+        return;
+    }
+    close(prior);
+#endif
+    if (logSize >= logMaxSize) {
+        //  The log could not be renamed and the same file was reopened
+        logBase = logSize;
     }
 }
 
@@ -5914,8 +6018,8 @@ PUBLIC void *rAllocMem(size_t size)
         ptr = allocProc(size);
     } else {
 #if ESP32
-        //  Allocate memory from PSIRAM
-        ptr = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+        //  Prefer PSRAM, and fall back to internal RAM on parts without it (esp32c3, esp32c6) or when it is full
+        ptr = heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
 #else
         ptr = malloc(size);
 #endif
@@ -6326,9 +6430,7 @@ typedef struct PContext {
     int overflow;
 } PContext;
 
-/*
-    Saturate len at INT_MAX. Evaluate c once even when full so side effects still occur.
- */
+//  Saturate len at INT_MAX. Evaluate c once even when full so side effects still occur.
 #define BPUT(ctx, c) \
         do { \
             uchar bputChar = (uchar) (c); \
@@ -6424,11 +6526,7 @@ PUBLIC ssize rSnprintf(char *buf, size_t maxsize, cchar *fmt, ...)
 #if R_OWN_PRINTF
 PUBLIC ssize rVsnprintf(char *buf, size_t maxsize, cchar *spec, va_list args)
 {
-    /*
-        A null destination must be refused here. innerSprintf reads a null *buf as "allocate
-        one for me", so passing it through formatted into a buffer the caller never receives
-        and cannot free.
-     */
+    //  Refuse a null destination: innerSprintf treats a null *buf as a request to allocate
     if (!buf) {
         return R_ERR_BAD_ARGS;
     }
@@ -6544,12 +6642,7 @@ static ssize innerSprintf(char **buf, size_t maxsize, cchar *spec, va_list args)
             if (c == '*') {
                 ctx.width = va_arg(args, int);
                 if (ctx.width < 0) {
-                    /*
-                        Negating INT_MIN is undefined and wraps back to itself. A width that stays
-                        negative defeats the "fill < 0" clamp in outNum and, cast to size_t in
-                        outString, becomes ~2^63 - either way the pad loop runs long enough to stall
-                        the single-threaded event loop. Clamp instead of negating.
-                     */
+                    //  Clamp rather than negate: negating INT_MIN is undefined and yields a huge pad width
                     ctx.width = (ctx.width == INT_MIN) ? INT_MAX : -ctx.width;
                     ctx.flags |= SPRINTF_LEFT_ALIGN;
                 }
@@ -6564,9 +6657,7 @@ static ssize innerSprintf(char **buf, size_t maxsize, cchar *spec, va_list args)
                 }
                 spec--;
             }
-            /*
-                Bound padding work and allocation.
-             */
+            //  Bound padding work and allocation
             if (ctx.width > ME_R_MAX_PRINTF_WIDTH) {
                 ctx.width = ME_R_MAX_PRINTF_WIDTH;
             }
@@ -6590,9 +6681,7 @@ static ssize innerSprintf(char **buf, size_t maxsize, cchar *spec, va_list args)
                 }
                 spec--;
             }
-            /*
-                Bound fractional-digit and leading-zero loops.
-             */
+            //  Bound fractional-digit and leading-zero loops
             if (ctx.precision > ME_R_MAX_PRINTF_PRECISION) {
                 ctx.precision = ME_R_MAX_PRINTF_PRECISION;
             }
@@ -6664,14 +6753,7 @@ static ssize innerSprintf(char **buf, size_t maxsize, cchar *spec, va_list args)
                 outNum(&ctx, 10, iValue);
                 break;
 
-            /*
-                %X differs from %x only in the case of the digits. It must not change the size
-                of the argument it reads: forcing SPRINTF_INT64 here read eight bytes from the
-                varargs for a caller that pushed a four-byte int, so "%X" of any value with the
-                top bit set printed garbage while "%x" of the same value was correct. The size
-                comes from the caller's own length modifier, as it does for every other integer
-                conversion.
-             */
+            //  %X differs from %x only in digit case. The argument size comes from the length modifier.
             case 'X':
                 ctx.flags |= SPRINTF_UPPER_CASE;
             /*  Fall through  */
@@ -6689,10 +6771,7 @@ static ssize innerSprintf(char **buf, size_t maxsize, cchar *spec, va_list args)
                 } else {
                     uValue = va_arg(args, uint);
                 }
-                /*
-                    outNum takes an int64, so a value above INT64_MAX arrives with its top bit
-                    set and would otherwise be printed as a negative number.
-                 */
+                //  outNum takes an int64, so a value above INT64_MAX would otherwise print as negative
                 ctx.flags |= SPRINTF_UNSIGNED;
                 if (c == 'u') {
                     outNum(&ctx, 10, (int64) uValue);
@@ -6920,9 +6999,8 @@ static void outNum(PContext *ctx, size_t radix, int64 value)
 }
 
 /*
-    Emit "count" pad characters. Once the output is saturated nothing more can be stored, so keep
-    counting for the return value but stop iterating - a width near INT_MAX would otherwise spin for
-    billions of iterations with no yield point, stalling the whole event loop.
+    Emit "count" pad characters. Once the output is saturated, count for the return value but stop
+    iterating so a huge width cannot stall the event loop.
  */
 static void outPad(PContext *ctx, int count, char c)
 {
@@ -7380,6 +7458,9 @@ static RSocketCustom socketCustom;
 static void acceptSocket(RSocket *listen, int mask);
 static size_t drainSocket(Socket fd, size_t limit);
 static void socketHandlerFiber(RSocket *sp);
+static void freeSocketMemory(RSocket *sp);
+static int formatSocketAddr(struct sockaddr_storage *addrStorage, Socklen addrLen, char *ipbuf, size_t ipbufLen,
+                            int *port);
 static int getOsError(RSocket *sp);
 static int getSocketAddr(RSocket *sp, bool peer, char *ipbuf, size_t ipbufLen, int *port);
 #if ME_DEBUG
@@ -7402,6 +7483,8 @@ PUBLIC RSocket *rAllocSocket(void)
 
 PUBLIC void rFreeSocket(RSocket *sp)
 {
+    RSocket *listen;
+
     if (!sp || (sp->flags & R_SOCKET_FREEING)) {
         return;
     }
@@ -7412,12 +7495,29 @@ PUBLIC void rFreeSocket(RSocket *sp)
      */
     sp->flags |= R_SOCKET_FREEING;
 
+    if (sp->flags & R_SOCKET_PENDING) {
+        //  Admitted but not dispatched: sp->arg is the listener, kept in memory while it has handshakes in flight
+        sp->flags &= ~R_SOCKET_PENDING;
+        listen = sp->arg;
+        if (listen->release && !(listen->flags & R_SOCKET_FREEING)) {
+            (listen->release)(listen->arg, listen, sp);
+        }
+    }
     if (sp->flags & R_SOCKET_SERVER) {
         activeSockets--;
     }
     if (sp->fd != INVALID_SOCKET) {
         rCloseSocket(sp);
     }
+    if (sp->handshakes > 0) {
+        //  A listener with handshakes in flight is released by the last of them in socketHandlerFiber
+        return;
+    }
+    freeSocketMemory(sp);
+}
+
+static void freeSocketMemory(RSocket *sp)
+{
 #if ME_COM_SSL
     if (sp->tls) {
         rFreeTls(sp->tls);
@@ -7427,6 +7527,7 @@ PUBLIC void rFreeSocket(RSocket *sp)
         rFreeWait(sp->wait);
     }
     rFree(sp->error);
+    rFree(sp->peer);
     rFree(sp);
 }
 
@@ -7495,6 +7596,51 @@ PUBLIC void rDisconnectSocket(RSocket *sp)
     }
 }
 
+PUBLIC void rLingerSocket(RSocket *sp, size_t limit, Ticks deadline)
+{
+    char  buf[256];
+    ssize nbytes;
+    int   error, rc;
+
+    if (!sp || sp->fd == INVALID_SOCKET || (sp->flags & (R_SOCKET_CLOSED | R_SOCKET_EOF))) {
+        return;
+    }
+    if (deadline <= 0) {
+        deadline = rGetTicks() + ME_HANDSHAKE_TIMEOUT;
+    }
+#if ME_COM_SSL
+    if (sp->tls) {
+        rCloseTls(sp->tls);
+    }
+#endif
+    //  The socket is finished: rCloseSocket must not close TLS again or drain without waiting
+    sp->flags |= R_SOCKET_EOF;
+    if (shutdown(sp->fd, SHUT_WR) < 0) {
+        return;
+    }
+    while (limit > 0) {
+        nbytes = recv(sp->fd, buf, (uint) (limit < sizeof(buf) ? limit : sizeof(buf)), MSG_NOSIGNAL);
+        if (nbytes > 0) {
+            limit -= (size_t) nbytes;
+            continue;
+        }
+        if (nbytes == 0) {
+            break;
+        }
+        error = getOsError(sp);
+        if (error == EINTR) {
+            continue;
+        }
+        if ((error != EAGAIN && error != EWOULDBLOCK) || !sp->wait) {
+            break;
+        }
+        if ((rc = rWaitForIO(sp->wait, R_READABLE, deadline)) <= 0) {
+            //  R_ERR_CANT_COMPLETE: the socket was freed while waiting and must not be touched
+            return;
+        }
+    }
+}
+
 PUBLIC void rResetSocket(RSocket *sp)
 {
     if (sp->fd != INVALID_SOCKET) {
@@ -7512,11 +7658,12 @@ PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline)
     struct addrinfo         hints, *res, *r;
     struct sockaddr_storage peerAddr;
     Socklen                 errorLen, peerLen;
-    char                    pbuf[16];
+    char                    pbuf[16], reason[64];
     int                     error, rc;
 
     if (!host) {
-        return rSetSocketError(sp, "Host address required for connection");
+        rSetSocketError(sp, "Host address required for connection");
+        return R_ERR_BAD_ARGS;
     }
     if (deadline <= 0) {
         deadline = rGetTicks() + ME_HANDSHAKE_TIMEOUT;
@@ -7525,12 +7672,13 @@ PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline)
         rCloseSocket(sp);
     }
     sp->flags = sp->flags & (R_SOCKET_FAST_CONNECT | R_SOCKET_FAST_CLOSE);
+    //  rSetSocketError keeps the first error, so a previous attempt's reason must not describe this one
+    rFree(sp->error);
+    sp->error = NULL;
 
  #if ME_COM_SSL
     if (sp->tls && rConfigTls(sp->tls, 0) < 0) {
-        if (!sp->error) {
-            return rSetSocketError(sp, "Cannot configure TLS");
-        }
+        rSetSocketError(sp, "Cannot configure TLS");
         return R_ERR_CANT_CONNECT;
     }
  #endif
@@ -7549,6 +7697,7 @@ PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline)
         We use IPv4 addresses first to optimize for servers that only support IPv4.
      */
     int connected = 0;
+    scopy(reason, sizeof(reason), "no usable address");
     for (int pass = 0; pass < 2 && !connected; pass++) {
         int targetFamily = (pass == 0) ? AF_INET : AF_INET6;
 
@@ -7579,7 +7728,13 @@ PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline)
                 rSetSocketCloseOnExec(sp->fd);
                 sp->activity = rGetTime();
 
-                if (rWaitForIO(sp->wait, R_WRITABLE, deadline) == 0) {
+                if ((rc = rWaitForIO(sp->wait, R_WRITABLE, deadline)) <= 0) {
+                    if (rc < 0) {
+                        //  The socket was freed while waiting and must not be touched
+                        freeaddrinfo(res);
+                        return rc;
+                    }
+                    scopy(reason, sizeof(reason), "timed out");
                     continue;
                 }
                 /*
@@ -7590,6 +7745,7 @@ PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline)
                 error = 0;
                 errorLen = sizeof(error);
                 if (getsockopt(sp->fd, SOL_SOCKET, SO_ERROR, (char*) &error, &errorLen) < 0 || error != 0) {
+                    sfmtbuf(reason, sizeof(reason), "socket error %d", error ? error : rGetOsError());
                     continue;
                 }
                 peerLen = sizeof(peerAddr);
@@ -7614,8 +7770,10 @@ PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline)
                     break;
                 }
 #endif
+                sfmtbuf(reason, sizeof(reason), "not connected, error %d", rGetOsError());
                 continue;
             }
+            sfmtbuf(reason, sizeof(reason), "connect error %d", rGetOsError());
         }
     }
     freeaddrinfo(res);
@@ -7628,12 +7786,17 @@ PUBLIC int rConnectSocket(RSocket *sp, cchar *host, int port, Ticks deadline)
             rFreeWait(sp->wait);
             sp->wait = NULL;
         }
-        rSetSocketError(sp, "Cannot connect socket to %s:%d", host, port);
+        rSetSocketError(sp, "Cannot connect socket to %s:%d, %s", host, port, reason);
         return R_ERR_CANT_CONNECT;
     }
  #if ME_COM_SSL
-    if (sp->tls && rUpgradeTls(sp->tls, sp->fd, host, deadline) < 0) {
-        return rSetSocketError(sp, "Cannot upgrade socket to TLS");
+    if (sp->tls && (rc = rUpgradeTls(sp->tls, sp->fd, host, deadline)) < 0) {
+        //  R_ERR_CANT_COMPLETE: the socket was freed during the handshake and must not be touched
+        if (rc == R_ERR_CANT_COMPLETE) {
+            return rc;
+        }
+        rSetSocketError(sp, "Cannot upgrade socket to TLS");
+        return R_ERR_CANT_CONNECT;
     }
  #endif
     if (sp->linger >= 0) {
@@ -7785,6 +7948,8 @@ static void acceptSocket(RSocket *listen, int mask)
     struct sockaddr_storage addr;
     Socklen                 addrLen;
     Socket                  fd;
+    char                    peer[64];
+    int                     port;
 
     (void) mask;
 
@@ -7818,9 +7983,21 @@ static void acceptSocket(RSocket *listen, int mask)
         sp->handler = listen->handler;
         sp->arg = listen;  // Temporarily store listen socket for fiber to access TLS config
         sp->flags |= R_SOCKET_SERVER;
-
+        //  getpeername fails after a peer reset.
+        if (formatSocketAddr(&addr, addrLen, peer, sizeof(peer), &port) == 0) {
+            sp->peer = sclone(peer);
+        }
+        if (listen->admit && !(listen->admit)(listen->arg, listen, sp)) {
+            rFreeSocket(sp);
+            continue;
+        }
+        //  The release callback runs if the socket is freed before it is dispatched to the handler
+        sp->flags |= R_SOCKET_PENDING;
+        //  Counted before dispatch so admission sees it and the listener lives until the connection fiber starts
+        listen->handshakes++;
         //  Run via a fiber from the pool for socket setup and handler
         if (rSpawnFiber("socket", (RFiberProc) socketHandlerFiber, sp) < 0) {
+            listen->handshakes--;
             rFreeSocket(sp);
         }
     } while (1);
@@ -7834,6 +8011,10 @@ static void acceptSocket(RSocket *listen, int mask)
 static void socketHandlerFiber(RSocket *sp)
 {
     RSocket *listen;
+    int     rc;
+#if ME_COM_SSL
+    Ticks   timeout;
+#endif
 
     listen = (RSocket*) sp->arg;   // Temporarily stored listen socket
 
@@ -7851,17 +8032,38 @@ static void socketHandlerFiber(RSocket *sp)
     setsockopt(sp->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
  #endif
 
+    rc = 0;
  #if ME_COM_SSL
     if (listen->tls) {
         sp->tls = rAllocTls(sp);
         rAcceptTls(sp->tls, listen->tls);
-        if (rUpgradeTls(sp->tls, sp->fd, 0, rGetTicks() + ME_HANDSHAKE_TIMEOUT) < 0) {
-            rSetSocketError(sp, "Cannot upgrade socket to TLS");
-            rFreeSocket(sp);
-            return;
-        }
+        //  The handshake yields: the listener may be closed or freed before it completes. acceptSocket counted it.
+        timeout = listen->handshakeTimeout > 0 ? listen->handshakeTimeout : ME_HANDSHAKE_TIMEOUT;
+        rc = rUpgradeTls(sp->tls, sp->fd, 0, rGetTicks() + timeout);
     }
  #endif
+    listen->handshakes--;
+    if (rc == R_ERR_CANT_COMPLETE) {
+        //  The socket was freed during the handshake and must not be touched
+        sp = 0;
+    }
+    if (listen->fd == INVALID_SOCKET || (listen->flags & R_SOCKET_FREEING)) {
+        //  Stopped since the accept: the owner may already have freed listen->arg. Free sp first: it reads listen.
+        rFreeSocket(sp);
+        if ((listen->flags & R_SOCKET_FREEING) && listen->handshakes == 0) {
+            freeSocketMemory(listen);
+        }
+        return;
+    }
+    if (!sp) {
+        return;
+    }
+    if (rc < 0) {
+        rSetSocketError(sp, "Cannot upgrade socket to TLS");
+        rFreeSocket(sp);
+        return;
+    }
+    sp->flags &= ~R_SOCKET_PENDING;
     sp->arg = listen->arg;
     (sp->handler)(sp->arg, sp);
 }
@@ -7887,7 +8089,8 @@ PUBLIC ssize rReadSocketSync(RSocket *sp, char *buf, size_t bufsize)
 #if ME_COM_SSL
     if (sp->tls) {
         if ((bytes = rReadTls(sp->tls, buf, bufsize)) < 0) {
-            sp->flags |= R_SOCKET_EOF;
+            sp->flags |= R_SOCKET_EOF | (bytes == R_ERR_CANT_READ ? 0 : R_SOCKET_ABORTED);
+            bytes = R_ERR_CANT_READ;
         }
         return bytes;
     }
@@ -7901,15 +8104,14 @@ PUBLIC ssize rReadSocketSync(RSocket *sp, char *buf, size_t bufsize)
             } else if (error == EAGAIN || error == EWOULDBLOCK) {
                 bytes = 0;                        /* No data available */
             } else if (error == ECONNRESET) {
-                sp->flags |= R_SOCKET_EOF;        /* Disorderly disconnect */
+                sp->flags |= R_SOCKET_EOF | R_SOCKET_ABORTED;        /* Disorderly disconnect */
                 bytes = R_ERR_CANT_READ;
             } else {
                 /*
-                    Return the R_ERR code, not -errno: a negated errno collides with the R_ERR
-                    space (EPIPE is 32, R_ERR_MEMORY is -32) so the caller cannot tell them apart.
-                    getOsError above has already recorded errno on the socket for rGetSocketError.
+                    Not -errno: negated errno values collide with R_ERR codes (EPIPE 32, R_ERR_MEMORY -32).
+                    getOsError has already recorded errno on the socket for rGetSocketError.
                  */
-                sp->flags |= R_SOCKET_EOF;        /* Some other error */
+                sp->flags |= R_SOCKET_EOF | R_SOCKET_ABORTED;        /* Some other error */
                 bytes = R_ERR_CANT_READ;
             }
         } else if (bytes == 0) {                  /* EOF */
@@ -7922,9 +8124,22 @@ PUBLIC ssize rReadSocketSync(RSocket *sp, char *buf, size_t bufsize)
     return bytes;
 }
 
+/*
+    Count bytes moved without waiting and yield once ME_SOCKET_BURST is reached, so a peer that keeps up
+    with a long read or write cannot keep the other fibers and the event loop from running.
+ */
+static void burstYield(RSocket *sp, ssize nbytes)
+{
+    if (nbytes > 0 && (sp->burst += (uint) nbytes) >= ME_SOCKET_BURST) {
+        sp->burst = 0;
+        rSleep(0);
+    }
+}
+
 PUBLIC ssize rReadSocket(RSocket *sp, char *buf, size_t bufsize, Ticks deadline)
 {
     ssize nbytes;
+    int   rc;
 
     if (!sp || !buf || bufsize <= 0 || bufsize > MAXSSIZE / 2) {
         return R_ERR_BAD_ARGS;
@@ -7935,18 +8150,13 @@ PUBLIC ssize rReadSocket(RSocket *sp, char *buf, size_t bufsize, Ticks deadline)
     while (1) {
         nbytes = rReadSocketSync(sp, buf, bufsize);
         if (nbytes != 0) {
-            /*
-                Yield after sustained reads so other fibers and events can run.
-             */
-            if (nbytes > 0 && (sp->burst += (uint) nbytes) >= ME_SOCKET_BURST) {
-                sp->burst = 0;
-                rSleep(0);
-            }
+            burstYield(sp, nbytes);
             return nbytes;
         }
         sp->burst = 0;
-        if (rWaitForIO(sp->wait, R_READABLE, deadline) == 0) {
-            return R_ERR_TIMEOUT;
+        if ((rc = rWaitForIO(sp->wait, R_READABLE, deadline)) <= 0) {
+            //  R_ERR_CANT_COMPLETE: the socket was freed while waiting and must not be touched
+            return rc < 0 ? rc : R_ERR_TIMEOUT;
         }
     }
 }
@@ -7955,6 +8165,7 @@ PUBLIC ssize rWriteSocket(RSocket *sp, cvoid *buf, size_t bufsize, Ticks deadlin
 {
     ssize  written;
     size_t toWrite;
+    int    rc;
 
     if (deadline <= 0) {
         deadline = rGetTicks() + ME_HANDSHAKE_TIMEOUT;
@@ -7967,15 +8178,18 @@ PUBLIC ssize rWriteSocket(RSocket *sp, cvoid *buf, size_t bufsize, Ticks deadlin
         buf = (char*) buf + written;
         toWrite -= (size_t) written;
         if (toWrite > 0) {
+            sp->burst = 0;
             // rWriteSocketSync has already blocked until data can be written
-            if (rWaitForIO(sp->wait, R_WRITABLE, deadline) == 0) {
-                return R_ERR_TIMEOUT;
+            if ((rc = rWaitForIO(sp->wait, R_WRITABLE, deadline)) <= 0) {
+                //  R_ERR_CANT_COMPLETE: the socket was freed while waiting and must not be touched
+                return rc < 0 ? rc : R_ERR_TIMEOUT;
             }
         }
     }
     if (sp->flags & R_SOCKET_EOF) {
         return R_ERR_CANT_WRITE;
     }
+    burstYield(sp, (ssize) bufsize);
     return (ssize) bufsize;
 }
 
@@ -8012,7 +8226,7 @@ PUBLIC ssize rWriteSocketSync(RSocket *sp, cvoid *buf, size_t bufsize)
                 } else if (error == EAGAIN || error == EWOULDBLOCK) {
                     return bytes;
                 } else {
-                    //  R_ERR code, not -errno - see the note in rReadSocketSync
+                    //  R_ERR code, not -errno (see rReadSocketSync)
                     return R_ERR_CANT_WRITE;
                 }
             }
@@ -8222,6 +8436,15 @@ PUBLIC void rSetSocketCustom(RSocketCustom custom)
     socketCustom = custom;
 }
 
+PUBLIC void rSetSocketAdmit(RSocket *sp, RSocketAdmit admit, RSocketRelease release, Ticks handshakeTimeout)
+{
+    if (sp) {
+        sp->admit = admit;
+        sp->release = release;
+        sp->handshakeTimeout = handshakeTimeout;
+    }
+}
+
 PUBLIC int rGetSocketLimit(void)
 {
     return socketLimit;
@@ -8259,6 +8482,11 @@ PUBLIC int rGetSocketAddr(RSocket *sp, char *ipbuf, size_t ipbufLen, int *port)
 /*
     Return a numerical IP address and port for the connected peer
  */
+PUBLIC cchar *rGetSocketPeerAddress(RSocket *sp)
+{
+    return sp ? sp->peer : NULL;
+}
+
 PUBLIC int rGetSocketPeer(RSocket *sp, char *ipbuf, size_t ipbufLen, int *port)
 {
     return getSocketAddr(sp, 1, ipbuf, ipbufLen, port);
@@ -8271,14 +8499,9 @@ static int getSocketAddr(RSocket *sp, bool peer, char *ipbuf, size_t ipbufLen, i
     Socklen                 addrLen;
     int                     rc;
 
-#if (ME_UNIX_LIKE || ME_WIN_LIKE)
-    char service[NI_MAXSERV];
-#endif
-
     if (!sp || !ipbuf || ipbufLen <= 0 || !port) {
         return R_ERR_BAD_ARGS;
     }
-
     *port = 0;
     *ipbuf = '\0';
 
@@ -8288,6 +8511,24 @@ static int getSocketAddr(RSocket *sp, bool peer, char *ipbuf, size_t ipbufLen, i
     if (rc < 0) {
         return R_ERR_CANT_COMPLETE;
     }
+    return formatSocketAddr(&addrStorage, addrLen, ipbuf, ipbufLen, port);
+}
+
+/*
+    Format a socket address as a numeric host and port. An IPv4-mapped IPv6 address is given as IPv4.
+ */
+static int formatSocketAddr(struct sockaddr_storage *addrStorage, Socklen addrLen, char *ipbuf, size_t ipbufLen,
+                            int *port)
+{
+    struct sockaddr *addr;
+
+#if (ME_UNIX_LIKE || ME_WIN_LIKE)
+    char service[NI_MAXSERV];
+#endif
+
+    addr = (struct sockaddr*) addrStorage;
+    *port = 0;
+    *ipbuf = '\0';
 
 #if (ME_UNIX_LIKE || ME_WIN_LIKE)
 #if ME_WIN_LIKE || defined(IN6_IS_ADDR_V4MAPPED)
@@ -8363,7 +8604,8 @@ static void traceSocket(Socket fd, cchar *label)
     Send a file over a socket, zero-copy where the platform provides it and by a read and write
     loop where it does not. ME_HAS_SENDFILE says whether the transfer is zero-copy, not whether
     this function exists: callers get one API on every platform.
-    Returns the number of bytes sent, or -1 on error with errno set.
+    Returns the number of bytes sent, or -1 on error with errno set, or R_ERR_CANT_COMPLETE if the socket was freed
+    by another fiber while waiting.
  */
 PUBLIC ssize rSendFile(RSocket *sock, int fd, Offset offset, size_t len, Ticks deadline)
 {
@@ -8377,24 +8619,36 @@ PUBLIC ssize rSendFile(RSocket *sock, int fd, Offset offset, size_t len, Ticks d
 #if ME_HAS_SENDFILE && LINUX
     off_t off;
     ssize total, remaining, written;
+    int   rc;
 
     total = 0;
     remaining = (ssize) len;
     off = offset;
 
     while (remaining > 0) {
-        written = sendfile(sock->fd, fd, &off, (size_t) remaining);
+        //  One burst per call: a single sendfile can otherwise move gigabytes without returning
+        written = sendfile(sock->fd, fd, &off, (size_t) min(remaining, (ssize) ME_SOCKET_BURST));
         if (written < 0) {
             if (errno == EAGAIN || errno == EINTR) {
-                if (rWaitForIO(wp, R_WRITABLE, deadline) == 0) {
+                sock->burst = 0;
+                if ((rc = rWaitForIO(wp, R_WRITABLE, deadline)) <= 0) {
+                    //  R_ERR_CANT_COMPLETE: the socket was freed while waiting and must not be touched
+                    if (rc < 0) {
+                        return rc;
+                    }
                     break;
                 }
                 continue;
             }
             return (total > 0) ? total : -1;
         }
+        if (written == 0) {
+            //  End of file: the file is shorter than requested, so return the short count
+            break;
+        }
         total += written;
         remaining -= written;
+        burstYield(sock, written);
     }
     return total;
 
@@ -8406,7 +8660,7 @@ PUBLIC ssize rSendFile(RSocket *sock, int fd, Offset offset, size_t len, Ticks d
     remaining = (off_t) len;
 
     while (remaining > 0) {
-        written = remaining;
+        written = min(remaining, (off_t) ME_SOCKET_BURST);
         rc = sendfile(fd, sock->fd, offset + total, &written, NULL, 0);
         if (rc < 0) {
             if (errno == EAGAIN || errno == EINTR) {
@@ -8414,7 +8668,12 @@ PUBLIC ssize rSendFile(RSocket *sock, int fd, Offset offset, size_t len, Ticks d
                     total += written;
                     remaining -= written;
                 } else {
-                    if (rWaitForIO(wp, R_WRITABLE, deadline) == 0) {
+                    sock->burst = 0;
+                    if ((rc = rWaitForIO(wp, R_WRITABLE, deadline)) <= 0) {
+                        //  R_ERR_CANT_COMPLETE: the socket was freed while waiting and must not be touched
+                        if (rc < 0) {
+                            return rc;
+                        }
                         break;
                     }
                 }
@@ -8427,6 +8686,7 @@ PUBLIC ssize rSendFile(RSocket *sock, int fd, Offset offset, size_t len, Ticks d
         if (written == 0) {
             break;
         }
+        burstYield(sock, (ssize) written);
     }
     return (ssize) total;
 
@@ -8459,6 +8719,9 @@ PUBLIC ssize rSendFile(RSocket *sock, int fd, Offset offset, size_t len, Ticks d
                 break;
             }
             if ((written = rWriteSocket(sock, buf, (size_t) nread, deadline)) < 0) {
+                if (written == R_ERR_CANT_COMPLETE) {
+                    return written;
+                }
                 return (total > 0) ? total : -1;
             }
             total += written;
@@ -8768,7 +9031,7 @@ PUBLIC char *sfmt(cchar *format, ...)
     char    *buf;
 
     if (format == 0) {
-        format = "%s";
+        return sclone("");
     }
     va_start(ap, format);
     rVsaprintf(&buf, 0, format, ap);
@@ -8940,11 +9203,7 @@ PUBLIC ssize sjoinbuf(char *buf, size_t bufsize, cchar *a, cchar *b)
 {
     ssize len, len2;
 
-    /*
-        Each copy must be tested before it is used as an offset. Casting the error code to
-        size_t made a failed first copy into a huge length, which then formed an out of bounds
-        &buf[len] and returned a meaningless positive result to the caller.
-     */
+    //  Test each copy before using its result as an offset: an error code cast to size_t is huge
     if ((len = sncopy(buf, bufsize, a, slen(a))) < 0) {
         return len;
     }
@@ -8967,11 +9226,7 @@ PUBLIC char *sjoinArgs(int argc, cchar **argv, cchar *sep)
     for (i = 0; i < argc; i++) {
         rPutToBuf(buf, "%s%s", argv[i], sep);
     }
-    /*
-        Strip the separator appended after the last argument - the whole separator, not one
-        byte. Removing one byte dropped the last character of the last argument when the
-        separator was empty, and left a partial separator behind when it was longer than one.
-     */
+    //  Strip the whole separator appended after the last argument
     if (argc > 0) {
         rAdjustBufEnd(buf, -(ssize) slen(sep));
     }
@@ -9202,31 +9457,48 @@ PUBLIC bool shnumber(cchar *s)
 
 /*
     Floating point
-    Float:      [+|-][DIGITS].[DIGITS][(e|E)[+|-]DIGITS]
+    Float:      [+|-](DIGITS[.[DIGITS]] | .DIGITS)[(e|E)[+|-]DIGITS]
  */
 PUBLIC bool sfnumber(cchar *s)
 {
     cchar *cp;
-    int   dots, valid;
+    int   mantissa;
 
     if (!s || !*s) {
         return 0;
     }
-    valid = s && *s && strspn(s, "1234567890.+-eE") == strlen(s) && strspn(s, "+-1234567890") > 0;
-    if (valid) {
-        /*
-            Some extra checks
-         */
-        for (cp = s, dots = 0; *cp; cp++) {
-            if (*cp == '.') {
-                if (dots++ > 0) {
-                    valid = 0;
-                    break;
-                }
-            }
+    cp = s;
+    if (*cp == '+' || *cp == '-') {
+        cp++;
+    }
+    mantissa = 0;
+    while (isdigit((uchar) *cp)) {
+        cp++;
+        mantissa++;
+    }
+    if (*cp == '.') {
+        cp++;
+        while (isdigit((uchar) *cp)) {
+            cp++;
+            mantissa++;
         }
     }
-    return valid;
+    if (!mantissa) {
+        return 0;
+    }
+    if (*cp == 'e' || *cp == 'E') {
+        cp++;
+        if (*cp == '+' || *cp == '-') {
+            cp++;
+        }
+        if (!isdigit((uchar) *cp)) {
+            return 0;
+        }
+        while (isdigit((uchar) *cp)) {
+            cp++;
+        }
+    }
+    return *cp == '\0';
 }
 
 PUBLIC char *stitle(cchar *str)
@@ -9492,9 +9764,7 @@ PUBLIC int64 stoix(cchar *str, char **end, int radix)
     return result;
 }
 
-/*
-    Strict non-negative integer parse for wire formats. See r.h for rationale.
- */
+//  Strict non-negative integer parse for wire formats
 PUBLIC int sparseUint(cchar *str, int radix, int64 max, char **end, int64 *value)
 {
     int64 result;
@@ -9509,7 +9779,7 @@ PUBLIC int sparseUint(cchar *str, int radix, int64 max, char **end, int64 *value
     if (!str || !value || (radix != 10 && radix != 16)) {
         return R_ERR_BAD_ARGS;
     }
-    //  Require at least one digit. No sign, no leading whitespace - both are wire-format errors.
+    //  Require at least one digit. No sign or leading whitespace: both are wire-format errors.
     if (!isxdigit((uchar) * str) || (radix == 10 && !isdigit((uchar) * str))) {
         return R_ERR_BAD_ARGS;
     }
@@ -9525,10 +9795,8 @@ PUBLIC int sparseUint(cchar *str, int radix, int64 max, char **end, int64 *value
             break;
         }
         /*
-            Check before multiplying so the overflow never happens. The division truncates, so
-            this alone does not catch a first digit that already exceeds max - (max - digit) /
-            radix is zero for max 5 and digit 9, and result is zero too. Hence the bound test on
-            the result as well.
+            Check before multiplying so overflow never happens. The truncating division misses a first
+            digit that already exceeds max, so the result is bounds-tested as well.
          */
         if (result > (max - digit) / radix) {
             return R_ERR_WONT_FIT;
@@ -9728,9 +9996,7 @@ PUBLIC char *stemplate(cchar *str, void *keys)
                     //  Skip the closing brace, but never the terminator of an unterminated "${key"
                     src = (start[1] == '{' && *cp == '}') ? cp + 1 : cp;
                 } else {
-                    /*
-                        Copy unresolved tokens literally; stop at NUL for unterminated tokens.
-                     */
+                    //  Copy unresolved tokens literally; stop at NUL for unterminated tokens
                     if (start[1] == '{' && *cp == '}') {
                         bytes = (size_t) ((cp + 1) - start);
                     } else {
@@ -10233,8 +10499,7 @@ PUBLIC char *rGetHttpDate(Time when)
     struct tm tm;
     char      buf[64];
 
-    //  universalTime takes ticks and divides by TPS itself. Dividing here too gave every
-    //  HTTP date a value a thousand times too small - a date in January 1970.
+    //  universalTime takes ticks and divides by TPS itself
     if (universalTime(&tm, when) == NULL) {
         return NULL;
     }
@@ -10698,9 +10963,7 @@ PUBLIC Time rMakeTime(struct tm *tp)
     return mktime(tp);
 }
 
-/*
-    The inverse of universalTime. Out of range fields carry into the next larger unit as timegm does.
- */
+//  The inverse of universalTime. Out of range fields carry into the next larger unit as timegm does.
 PUBLIC Time rMakeUniversalTime(struct tm *tp)
 {
     int64 days;
@@ -10718,9 +10981,7 @@ PUBLIC Time rMakeUniversalTime(struct tm *tp)
 
 /*************************************** O/S Layer ***********************************/
 
-/*
-    Convert a Time to a time_t. Fails where time_t is 32 bits and cannot hold the time.
- */
+//  Convert a Time to a time_t. Fails where time_t is 32 bits and cannot hold the time.
 static bool toTimeT(time_t *when, Time time)
 {
     *when = (time_t) (time / TPS);
@@ -10913,12 +11174,26 @@ static Ticks                 nextDeadline;
 static Ticks                 earliestDeadline;
 static volatile sig_atomic_t waiting = 0;  /* Set while blocked in the event notifier. Read by rWakeup from signals */
 
+#if ME_EVENT_NOTIFIER == R_EVENT_EPOLL || ME_EVENT_NOTIFIER == R_EVENT_KQUEUE
+    #define R_USE_WAKEUP_PIPE 1
+//  Registered with the notifier so a wakeup that lands before the notifier blocks is not lost
+static int wakeupPipe[2] = { -1, -1 };
+#else
+    #define R_USE_WAKEUP_PIPE 0
+#endif
+
 /*********************************** Forwards *********************************/
 
 static RWait *findWait(size_t fd, uint seqno);
 static void invokeExpired(void);
 static void invokeExpiredIfDue(void);
 static void invokeHandler(size_t fd, int event, uint seqno);
+static void runPendingHandler(RWait *wp);
+static void cancelPendingHandler(RWait *wp);
+#if R_USE_WAKEUP_PIPE
+static int initWakeupPipe(void);
+static void drainWakeupPipe(void);
+#endif
 static void resumeWaiters(RWait *wp, int mask, bool revalidate);
 static void setWaitMask(RWait *wp, int64 mask);
 static Ticks getTimeout(Ticks deadline);
@@ -10942,7 +11217,14 @@ PUBLIC int rInitWait(void)
         return R_ERR_CANT_INITIALIZE;
     }
     fcntl(waitfd, F_SETFD, FD_CLOEXEC);
-#elif ME_EVENT_NOTIFIER == R_EVENT_SELECT
+#endif
+#if R_USE_WAKEUP_PIPE
+    if (initWakeupPipe() < 0) {
+        rError("runtime", "Cannot create wakeup pipe");
+        return R_ERR_CANT_INITIALIZE;
+    }
+#endif
+#if ME_EVENT_NOTIFIER == R_EVENT_SELECT
     memset(&readMask, 0, sizeof(readMask));
     memset(&writeMask, 0, sizeof(writeMask));
     memset(&readEvents, 0, sizeof(readEvents));
@@ -10981,6 +11263,12 @@ PUBLIC void rTermWait(void)
     if (waitfd >= 0) {
         close(waitfd);
         waitfd = -1;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (wakeupPipe[i] >= 0) {
+            close(wakeupPipe[i]);
+            wakeupPipe[i] = -1;
+        }
     }
 #elif ME_EVENT_NOTIFIER == R_EVENT_WSAPOLL
     rFree(pollFds);
@@ -11027,7 +11315,9 @@ PUBLIC void rFreeWait(RWait *wp)
     char fdbuf[32];
 
     if (wp) {
-        if (wp->fd != INVALID_SOCKET) {
+        cancelPendingHandler(wp);
+        //  A socket closed before its wait is freed releases the fd number to a newer wait: leave that one registered
+        if (wp->fd != INVALID_SOCKET && findWait((size_t) wp->fd, wp->seqno) == wp) {
 #if ME_EVENT_NOTIFIER == R_EVENT_SELECT || ME_EVENT_NOTIFIER == R_EVENT_WSAPOLL
             //  Must clear masks and recalculate highestFd (SELECT) or remove from pollFds (WSAPOLL)
             rSetWaitMask(wp, 0, 0);
@@ -11063,13 +11353,19 @@ static void resumeWaiters(RWait *wp, int mask, bool revalidate)
     reader = wp->fiber;
     writer = wp->writeFiber;
 
+    /*
+        Clear each slot before resuming: from a non-main fiber the resume is only queued, and a later
+        resumeWaiters (rFreeWait after rCloseSocket) must not queue a second resume of the same fiber.
+     */
     if (reader) {
+        wp->fiber = 0;
         rResumeFiber(reader, (void*) (ssize) mask);
     }
     if (writer) {
         if (revalidate && (findWait(fd, seqno) != wp || wp->writeFiber != writer)) {
             return;
         }
+        wp->writeFiber = 0;
         rResumeFiber(writer, (void*) (ssize) mask);
     }
 }
@@ -11092,6 +11388,7 @@ static RWait *findWait(size_t fd, uint seqno)
  */
 PUBLIC void rSetWaitHandler(RWait *wp, RWaitProc handler, cvoid *arg, int64 mask, Ticks deadline, int flags)
 {
+    cancelPendingHandler(wp);
     wp->handler = handler;
     wp->arg = arg;
     wp->flags = flags;
@@ -11119,6 +11416,11 @@ static void setWaitMask(RWait *wp, int64 mask)
     fd = wp->fd;
     priorMask = wp->mask;
     wp->mask = (int) mask;
+
+    if (findWait((size_t) fd, wp->seqno) != wp) {
+        //  Closed, and the fd number now belongs to a newer wait whose notifier registration this must not change
+        return;
+    }
 
 #if ME_EVENT_NOTIFIER == R_EVENT_EPOLL
     struct epoll_event ev;
@@ -11266,7 +11568,12 @@ static void setWaitMask(RWait *wp, int64 mask)
  */
 PUBLIC void rWakeup(void)
 {
-#if !R_USE_WAKEUP_SOCKET
+#if R_USE_WAKEUP_PIPE
+    char byte = 'W';
+    if (waiting && wakeupPipe[1] >= 0) {
+        (void) !write(wakeupPipe[1], &byte, 1);
+    }
+#elif !R_USE_WAKEUP_SOCKET
     if (waiting) {
         kill(getpid(), SIGCONT);
     }
@@ -11286,6 +11593,11 @@ PUBLIC int rWait(Ticks deadline)
 
     waiting = 1;
     rMemoryBarrier();
+    //  A stop requested before waiting was set did not write a wakeup
+    if (rState >= R_STOPPING) {
+        waiting = 0;
+        return 0;
+    }
 
     timeout = getTimeout(deadline);
 
@@ -11307,6 +11619,10 @@ PUBLIC int rWait(Ticks deadline)
         for (i = 0; i < numEvents; i++) {
             event = 0;
             fd = (int) (uint32) events[i].data.u64;
+            if (fd == wakeupPipe[0]) {
+                drainWakeupPipe();
+                continue;
+            }
             if (events[i].events & (EPOLLIN | EPOLLERR | EPOLLHUP)) {
                 event |= R_READABLE;
             }
@@ -11342,6 +11658,10 @@ PUBLIC int rWait(Ticks deadline)
         for (i = 0; i < numEvents; i++) {
             kev = &events[i];
             fd = (int) kev->ident;
+            if (fd == wakeupPipe[0] && kev->filter == EVFILT_READ) {
+                drainWakeupPipe();
+                continue;
+            }
             event = 0;
             if (kev->filter == EVFILT_READ || kev->filter == EVFILT_VNODE ||
                 kev->flags & (EV_ERROR | EV_EOF)) {
@@ -11529,8 +11849,8 @@ static void disarmReader(RWait *wp)
 }
 
 /*
-    Deliver to the writer before the reader/handler. Re-fetch the wait object after resuming a fiber, which may free
-    it.
+    Deliver to the writer before the reader/handler.
+    Re-fetch the wait object after resuming a fiber, which may free it.
  */
 static void invokeHandler(size_t fd, int mask, uint seqno)
 {
@@ -11578,14 +11898,47 @@ static void invokeHandler(size_t fd, int mask, uint seqno)
         ((RWaitProc) wp->handler)(wp->arg, event);
     } else if (wp->fiber) {
         rResumeFiber(wp->fiber, (void*) (ssize) event);
-    } else {
-
+    } else if (!wp->pending) {
         if ((fiber = rAllocFiber("wait", (RFiberProc) wp->handler, wp->arg)) == 0) {
-            //  Wait for a fiber to be available to run the handler
-            rStartEvent((REventProc) wp->handler, (void*) wp->arg, 1);
+            /*
+                Defer one run until a fiber is free. Suspend the registration meanwhile: left armed, every
+                later poll and the expired deadline would each queue another run of the same handler.
+             */
+            wp->pendingMask = mask;
+            wp->suspendedMask = wp->mask;
+            wp->suspendedDeadline = wp->deadline;
+            wp->deadline = 0;
+            setWaitMask(wp, wp->writeFiber ? R_WRITABLE : 0);
+            wp->pending = rStartEvent((REventProc) runPendingHandler, wp, 1);
             return;
         }
         rResumeFiber(fiber, (void*) (ssize) event);
+    }
+}
+
+/*
+    Run a handler deferred by invokeHandler, on the fiber the event loop allocated for this event.
+    rSetWaitHandler and rFreeWait cancel the event, so the wait is still the one that deferred it.
+ */
+static void runPendingHandler(RWait *wp)
+{
+    int mask;
+
+    wp->pending = 0;
+    mask = wp->pendingMask;
+    wp->deadline = wp->suspendedDeadline;
+    setWaitMask(wp, wp->suspendedMask | (wp->writeFiber ? R_WRITABLE : 0));
+    wp->eventMask = mask;
+    //  Handlers started on a fiber read the event from the resume result, as invokeHandler delivers it
+    rGetFiber()->result = (void*) (ssize) (mask & ~R_TIMEOUT);
+    ((RWaitProc) wp->handler)(wp->arg, mask & ~R_TIMEOUT);
+}
+
+static void cancelPendingHandler(RWait *wp)
+{
+    if (wp && wp->pending) {
+        rStopEvent(wp->pending);
+        wp->pending = 0;
     }
 }
 
@@ -11627,14 +11980,54 @@ PUBLIC int rWaitForIO(RWait *wp, int mask, Ticks deadline)
 
     value = rYieldFiber(0);
 
-    // The socket may have been freed while this fiber waited.
-    if (findWait(fd, seqno) == wp) {
-        *slot = 0;
-        *slotDeadline = priorDeadline;
-        setWaitMask(wp, (wp->mask & ~mask) | (priorMask & mask));
+    if (findWait(fd, seqno) != wp) {
+        //  The wait, and the socket that owns it, were freed while this fiber waited
+        return R_ERR_CANT_COMPLETE;
     }
+    *slot = 0;
+    *slotDeadline = priorDeadline;
+    setWaitMask(wp, (wp->mask & ~mask) | (priorMask & mask));
     return (int) (ssize) value;
 }
+
+#if R_USE_WAKEUP_PIPE
+static int initWakeupPipe(void)
+{
+    if (pipe(wakeupPipe) < 0) {
+        return R_ERR_CANT_INITIALIZE;
+    }
+    for (int i = 0; i < 2; i++) {
+        fcntl(wakeupPipe[i], F_SETFD, FD_CLOEXEC);
+        fcntl(wakeupPipe[i], F_SETFL, fcntl(wakeupPipe[i], F_GETFL) | O_NONBLOCK);
+    }
+#if ME_EVENT_NOTIFIER == R_EVENT_EPOLL
+    struct epoll_event ev;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.events = EPOLLIN;
+    ev.data.u64 = (uint64) (uint32) wakeupPipe[0];
+    if (epoll_ctl(waitfd, EPOLL_CTL_ADD, wakeupPipe[0], &ev) < 0) {
+        return R_ERR_CANT_INITIALIZE;
+    }
+#else
+    struct kevent kev;
+
+    EV_SET(&kev, wakeupPipe[0], EVFILT_READ, EV_ADD, 0, 0, 0);
+    if (kevent(waitfd, &kev, 1, NULL, 0, NULL) < 0) {
+        return R_ERR_CANT_INITIALIZE;
+    }
+#endif
+    return 0;
+}
+
+static void drainWakeupPipe(void)
+{
+    char buf[64];
+
+    while (read(wakeupPipe[0], buf, sizeof(buf)) > 0) {
+    }
+}
+#endif
 
 PUBLIC int rGetWaitFd(void)
 {
@@ -11908,9 +12301,23 @@ static void prepareChild(int outFd)
 {
     struct sigaction sa;
     sigset_t         mask;
+    int              fd;
 
-    dup2(outFd, STDOUT_FILENO);
-    dup2(outFd, STDERR_FILENO);
+    //  dup2 onto itself keeps close-on-exec, so a pipe that landed on a standard descriptor must be cleared
+    if (outFd == STDOUT_FILENO || outFd == STDERR_FILENO) {
+        fcntl(outFd, F_SETFD, 0);
+    }
+    if (outFd != STDOUT_FILENO) {
+        dup2(outFd, STDOUT_FILENO);
+    }
+    if (outFd != STDERR_FILENO) {
+        dup2(outFd, STDERR_FILENO);
+    }
+    //  As on Windows, the command does not read the server's standard input
+    if ((fd = open("/dev/null", O_RDONLY)) >= 0 && fd != STDIN_FILENO) {
+        dup2(fd, STDIN_FILENO);
+        close(fd);
+    }
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = SIG_DFL;
     sigemptyset(&sa.sa_mask);
@@ -12072,14 +12479,9 @@ static _invalid_parameter_handler priorInvalidHandler;
 static LRESULT CALLBACK winProc(HWND hwnd, UINT msg, UINT wp, LPARAM lp);
 
 /*
-    The CRT's invalid-parameter handler terminates the process, and in a debug build first raises
-    an assertion the runtime cannot answer - on a machine with no interactive desktop, such as a CI
-    runner, that stalls until the report times out and then kills the test.
-
-    The runtime documents that most of its functions are null tolerant, and it checks its own
-    arguments before use. A CRT call that dislikes an argument should therefore set errno and
-    return, which is what a handler that does nothing produces. Terminating the host application
-    is not a defensible response for an embedded library.
+    Replace the CRT invalid-parameter handler, which terminates the process (after an assertion dialog
+    in debug builds). Doing nothing lets the CRT call set errno and return: the runtime checks its own
+    arguments, and an embedded library must not terminate its host.
  */
 static void invalidParameter(const wchar_t *expression, const wchar_t *function, const wchar_t *file,
                              unsigned int line, uintptr_t reserved)
@@ -12109,10 +12511,7 @@ PUBLIC int rInitOs(void)
     priorInvalidHandler = _set_invalid_parameter_handler(invalidParameter);
     invalidHandlerSet = 1;
 #if ME_DEBUG
-    /*
-        Route what remains to stderr rather than to a dialog, so a debug build run without a
-        desktop reports and continues.
-     */
+    //  Route remaining reports to stderr rather than a dialog so a debug build without a desktop continues
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
     _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
@@ -12144,9 +12543,7 @@ PUBLIC int rInitOs(void)
     return 0;
 }
 
-/*
-    Remove OS handlers and window state before restart or library unload.
- */
+//  Remove OS handlers and window state before restart or library unload
 PUBLIC void rTermOs(void)
 {
     if (ownWindow) {
@@ -12678,9 +13075,7 @@ static BOOL createChild(char *cmdString, HANDLE in, HANDLE out, HANDLE err, PROC
     return started;
 }
 
-/*
-    Read available pipe data without blocking. Bound output even when discarded to prevent an endless read.
- */
+//  Read available pipe data without blocking. Bound output even when discarded to prevent an endless read.
 static int drainPipe(HANDLE pipe, RBuf *buf, size_t *total, bool keep)
 {
     char  chunk[ME_BUFSIZE];
@@ -12871,6 +13266,8 @@ void winDummy(void)
 static char                    *wifiIP;
 static EventGroupHandle_t      wifiEvent;
 static esp_netif_t             *sta_netif;
+static esp_event_handler_instance_t wifiInstance;
+static volatile bool           wifiStarted;
 static esp_vfs_littlefs_conf_t fsconf;
 
 /********************************** Forwards **********************************/
@@ -12879,48 +13276,26 @@ static esp_vfs_littlefs_conf_t fsconf;
     #define R_USE_PLATFORM_REPORT 0
 #endif
 
-#if R_USE_TLS
-static void customTls(RSocket *sp, int cmd, void *arg, int flags);
-#endif
-
 /*********************************** Code *************************************/
 
 PUBLIC int rInitOs(void)
 {
-#if R_USE_TLS
-    /*
-        Register a custom TLS callback to define the MbedTLS certificate bundle
-     */
-    rSetSocketCustom(customTls);
-#endif
     return 0;
 }
 
 PUBLIC void rTermOs(void)
 {
+    if (wifiInstance) {
+        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifiInstance);
+        wifiInstance = NULL;
+        wifiStarted = 0;
+    }
     if (fsconf.partition_label) {
         esp_vfs_littlefs_unregister(fsconf.partition_label);
     }
     rFree(wifiIP);
     wifiIP = NULL;
 }
-
-#if R_USE_TLS
-static void customTls(RSocket *sp, int cmd, void *arg, int flags)
-{
-    if (cmd == R_SOCKET_CONFIG_TLS) {
-        if (!(flags & R_TLS_HAS_AUTHORITY)) {
-            /*
-                Attach the MbedTLS certificate bundle
-             */
-            mbedtls_ssl_config *conf = (mbedtls_ssl_config*) arg;
-            if (esp_crt_bundle_attach(conf) != ESP_OK) {
-                rError(ETAG, "Failed to attach certificate bundle");
-            }
-        }
-    }
-}
-#endif
 
 /*
     Initialize the LittleFS file system from "storage" to the nominated path
@@ -12987,6 +13362,14 @@ static void wifiHandler(void *arg, esp_event_base_t base, int32_t id, void *even
         esp_wifi_connect();
 
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (wifiStarted) {
+            /*
+                The driver never reconnects by itself. This runs on the ESP-IDF event task, concurrently
+                with the runtime, so it makes no R calls.
+             */
+            esp_wifi_connect();
+            return;
+        }
         wifi_event_sta_disconnected_t *dp = (wifi_event_sta_disconnected_t*) event_data;
         rError(ETAG, "WIFI connection error for ssid %s, reason %d\n", dp->ssid, (int) dp->reason);
         if (wifiRetries < WIFI_MAX_RETRY) {
@@ -13019,7 +13402,6 @@ PUBLIC int rInitWifi(cchar *ssid, cchar *password, cchar *hostname)
 {
     EventBits_t                  bits;
     wifi_config_t                config = { 0 };
-    esp_event_handler_instance_t instance_any_id;
     esp_event_handler_instance_t instance_got_ip;
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -13032,7 +13414,7 @@ PUBLIC int rInitWifi(cchar *ssid, cchar *password, cchar *hostname)
     ESP_ERROR_CHECK(esp_wifi_init(&icfg));
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifiHandler, NULL,
-                                                        &instance_any_id));
+                                                        &wifiInstance));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifiHandler, NULL,
                                                         &instance_got_ip));
 
@@ -13048,14 +13430,16 @@ PUBLIC int rInitWifi(cchar *ssid, cchar *password, cchar *hostname)
     if (bits & WIFI_SUCCESS) {
         rInfo(ETAG, "WIFI connected with SSID:%s", ssid);
     } else if (bits & WIFI_FAILURE) {
-        rInfo(ETAG, "Failed to connect to SSID:%s", ssid);
+        rError(ETAG, "Failed to connect to SSID:%s", ssid);
     } else {
-        rInfo(ETAG, "Unexpected WIFI error %x", (uint) bits);
+        rError(ETAG, "Unexpected WIFI error %x", (uint) bits);
     }
     esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, instance_got_ip);
-    esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_any_id);
+    //  Keep the WIFI_EVENT handler so a later disconnect (AP restart, deauthentication) reconnects
+    wifiStarted = 1;
     vEventGroupDelete(wifiEvent);
-    return 0;
+    wifiEvent = NULL;
+    return (bits & WIFI_SUCCESS) ? 0 : R_ERR_CANT_CONNECT;
 }
 
 #if R_USE_PLATFORM_REPORT
@@ -13326,8 +13710,22 @@ void vxworksDummy(void)
  #include    <openssl/bio.h>
  #include    <openssl/x509v3.h>
 
+/*
+    OpenSSL 3.0 to 3.3 are out of upstream support. A vendor that still patches one (a distribution LTS) may
+    define ME_R_TLS_VENDOR_OPENSSL to build against it and takes on its advisories.
+ */
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
-    #error "R requires OpenSSL 3.0 or later. Earlier releases are out of upstream support."
+    #error "R requires OpenSSL 3.0 or later."
+#elif OPENSSL_VERSION_NUMBER < 0x30500000L && !ME_R_TLS_VENDOR_OPENSSL
+    #error "R requires OpenSSL 3.5 or later. Define ME_R_TLS_VENDOR_OPENSSL=1 for a vendor-supported 3.0 build."
+#endif
+
+/*
+    Minimum OpenSSL security level. The system openssl.cnf is loaded by OpenSSL at initialization and may
+    lower the level; never go below this.
+ */
+#ifndef ME_R_TLS_SECURITY_LEVEL
+    #define ME_R_TLS_SECURITY_LEVEL 2
 #endif
 
 #if ME_R_TLS_ENGINE
@@ -13337,11 +13735,30 @@ void vxworksDummy(void)
     #endif
 #endif
 
-/*
-    TLS 1.2 cipher list for listeners that do not configure one. Forward secret AEAD suites only.
- */
+//  TLS 1.2 cipher list for listeners that do not configure one. Forward secret AEAD suites only.
 #ifndef ME_R_TLS_SERVER_CIPHERS
     #define ME_R_TLS_SERVER_CIPHERS "ECDHE+AESGCM:ECDHE+CHACHA20"
+#endif
+
+/*
+    TLS 1.2 cipher list for outbound connections that do not configure one. Set explicitly so the system
+    openssl.cnf cannot choose it.
+ */
+#ifndef ME_R_TLS_CLIENT_CIPHERS
+    #define ME_R_TLS_CLIENT_CIPHERS "HIGH:!aNULL:!eNULL:!MD5:!RC4:!3DES:!kRSA"
+#endif
+
+/*
+    Key exchange groups. The finite field groups are omitted: a TLS 1.3 client names the group in its key share,
+    and ffdhe8192 costs the server about half a second of CPU per handshake. Set explicitly so neither the
+    OpenSSL defaults nor the system openssl.cnf can add them.
+ */
+#ifndef ME_R_TLS_GROUPS
+    #if OPENSSL_VERSION_NUMBER >= 0x30500000L
+        #define ME_R_TLS_GROUPS "?X25519MLKEM768:X25519:P-256:X448:P-384:P-521"
+    #else
+        #define ME_R_TLS_GROUPS "X25519:P-256:X448:P-384:P-521"
+    #endif
 #endif
 
 /*
@@ -13432,17 +13849,11 @@ static int  verifyPeerCertificate(int ok, X509_STORE_CTX *xctx);
  */
 PUBLIC int rInitTls(void)
 {
-    /*
-        Configure the SSL library. Use the crypto ID as a one-time test. This allows
-        users to configure the library and have their configuration used instead.
-     */
-    if (CRYPTO_get_id_callback() == 0) {
 #if R_HAS_CRYPTO_ENGINE
-        ENGINE_load_builtin_engines();
-        ENGINE_add_conf_module();
-        CONF_modules_load_file(NULL, NULL, 0);
+    ENGINE_load_builtin_engines();
+    ENGINE_add_conf_module();
+    CONF_modules_load_file(NULL, NULL, 0);
 #endif
-    }
     return 0;
 }
 
@@ -13482,8 +13893,6 @@ PUBLIC Rtls *rAllocTls(RSocket *sock)
 
 PUBLIC void rFreeTls(Rtls *tp)
 {
-    int ret;
-
     if (!tp) {
         return;
     }
@@ -13503,11 +13912,7 @@ PUBLIC void rFreeTls(Rtls *tp)
         SSL_CTX_free(tp->ctx);
     }
     if (tp->handle) {
-        //  Bidirectional shutdown: call twice if first returns 0
-        ret = SSL_shutdown(tp->handle);
-        if (ret == 0) {
-            SSL_shutdown(tp->handle);
-        }
+        //  No shutdown here: rCloseTls does it while the descriptor is open, and it may now belong to another socket
         SSL_free(tp->handle);
         ERR_clear_error();
     }
@@ -13551,6 +13956,12 @@ PUBLIC int rConfigTls(Rtls *tp, bool server)
     tp->ctx = ctx;
     tp->freeCtx = 1;
     SSL_CTX_set_ex_data(ctx, 0, (void*) tp);
+    if (SSL_CTX_get_security_level(ctx) < ME_R_TLS_SECURITY_LEVEL) {
+        SSL_CTX_set_security_level(ctx, ME_R_TLS_SECURITY_LEVEL);
+    }
+    if (SSL_CTX_set1_groups_list(ctx, ME_R_TLS_GROUPS) != 1) {
+        return rSetSocketError(tp->sock, "Unable to define key exchange groups");
+    }
 
 #if defined(TLS1_3_VERSION) && ME_ENFORCE_TLS1_3
     #if defined(SSL_CTX_set_min_proto_version)
@@ -13603,7 +14014,7 @@ PUBLIC int rConfigTls(Rtls *tp, bool server)
         if (setCiphers(ctx, tp->ciphers) < 0) {
             return rSetSocketError(tp->sock, "Unable to define ciphers \"%s\"", tp->ciphers);
         }
-    } else if (server && !SSL_CTX_set_cipher_list(ctx, ME_R_TLS_SERVER_CIPHERS)) {
+    } else if (!SSL_CTX_set_cipher_list(ctx, server ? ME_R_TLS_SERVER_CIPHERS : ME_R_TLS_CLIENT_CIPHERS)) {
         return rSetSocketError(tp->sock, "Unable to define default ciphers");
     }
     if (tp->verifyPeer == 1) {
@@ -13634,15 +14045,7 @@ PUBLIC int rConfigTls(Rtls *tp, bool server)
             if (!X509_STORE_load_locations(store, tp->revokeFile, 0)) {
                 return rSetSocketError(tp->sock, "Cannot load certificate revoke list: %s", tp->revokeFile);
             }
-            /*
-                Loading the list is not enough. OpenSSL's check_revocation() early-returns success
-                unless X509_V_FLAG_CRL_CHECK is set, so without this the list is never opened and a
-                revoked certificate is accepted on every handshake - silently, because the operator
-                configured a CRL and has no indication it is inert.
-
-                CRL_CHECK_ALL extends the check to the whole chain, not just the leaf. An operator
-                who supplies a revocation list means it to apply to the intermediates too.
-             */
+            //  Without CRL_CHECK the loaded list is silently ignored. CHECK_ALL applies it to intermediates too.
             X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
         }
         X509_STORE_set_ex_data(store, 0, (void*) tp);
@@ -13652,9 +14055,7 @@ PUBLIC int rConfigTls(Rtls *tp, bool server)
         }
         SSL_CTX_set_verify(ctx, verifyMode, verifyPeerCertificate);
 
-        /*
-            Bound the chain length so a peer cannot force unbounded signature verification work.
-         */
+        //  Bound the chain length so a peer cannot force unbounded signature verification work
         SSL_CTX_set_verify_depth(ctx, ME_R_TLS_MAX_DEPTH);
     }
     SSL_CTX_set_mode(ctx, SSL_MODE_AUTO_RETRY | SSL_MODE_RELEASE_BUFFERS | SSL_MODE_ENABLE_PARTIAL_WRITE);
@@ -13714,9 +14115,7 @@ static int initEngine(Rtls *tp)
     return 0;
 }
 
-/*
-    Encode ALPN names in the length-prefixed format required by OpenSSL.
- */
+//  Encode ALPN names in the length-prefixed format required by OpenSSL
 static int buildAlpn(Rtls *tp)
 {
     char   *last, *list, *token;
@@ -13774,7 +14173,7 @@ PUBLIC Rtls *rAcceptTls(Rtls *tp, Rtls *listen)
 
 PUBLIC int rUpgradeTls(Rtls *tp, Socket fd, cchar *peer, Ticks deadline)
 {
-    int rc;
+    int rc, status;
 
     assert(tp);
 
@@ -13819,7 +14218,9 @@ PUBLIC int rUpgradeTls(Rtls *tp, Socket fd, cchar *peer, Ticks deadline)
         if (peer) {
             tp->peer = sclone(peer);
             X509_VERIFY_PARAM *param = SSL_get0_param(tp->handle);
-            X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+            //  Host names come from subjectAltName only (RFC 9525), whatever the OpenSSL version
+            X509_VERIFY_PARAM_set_hostflags(param,
+                                            X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
             //  An IP literal is matched against iPAddress SANs and is never sent as SNI
             if (X509_VERIFY_PARAM_set1_ip_asc(param, peer) != 1) {
                 X509_VERIFY_PARAM_set1_host(param, peer, 0);
@@ -13835,12 +14236,13 @@ PUBLIC int rUpgradeTls(Rtls *tp, Socket fd, cchar *peer, Ticks deadline)
             } else {
                 char ebuf[80];
                 getTlsError(tp, ebuf, sizeof(ebuf));
-                return rSetSocketError(tp->sock, "Connect failed: error %s", ebuf);
+                rSetSocketError(tp->sock, "Connect failed: error %s", ebuf);
+                return R_ERR_CANT_CONNECT;
             }
         }
     }
-    if (handshake(tp, deadline) < 0) {
-        return R_ERR_CANT_INITIALIZE;
+    if ((status = handshake(tp, deadline)) < 0) {
+        return status == R_ERR_CANT_COMPLETE ? status : R_ERR_CANT_INITIALIZE;
     }
     return rc;
 }
@@ -13851,10 +14253,7 @@ static int handshake(Rtls *tp, Ticks deadline)
 
     for (;;) {
         ERR_clear_error();
-        /*
-            Only 1 means success. Zero means the handshake failed but was shut down cleanly, and
-            treating it as success would hand back an unauthenticated connection.
-         */
+        //  Only 1 is success. Zero is a cleanly shut down failed handshake, not an authenticated connection.
         if ((rc = SSL_do_handshake(tp->handle)) == 1) {
             break;
         }
@@ -13874,8 +14273,11 @@ static int handshake(Rtls *tp, Ticks deadline)
 #endif
             return R_ERR_CANT_CONNECT;
         }
-        //  A timeout returns zero
-        if (rWaitForIO(tp->sock->wait, mask, deadline) <= 0) {
+        //  A timeout returns zero. R_ERR_CANT_COMPLETE: the socket and this TLS state were freed while waiting.
+        if ((rc = rWaitForIO(tp->sock->wait, mask, deadline)) <= 0) {
+            if (rc < 0) {
+                return rc;
+            }
             rSetSocketError(tp->sock, "TLS handshake timed out");
             return R_ERR_TIMEOUT;
         }
@@ -13914,6 +14316,8 @@ PUBLIC ssize rReadTls(Rtls *tp, void *buf, size_t len)
                 char ebuf[80];
                 getTlsError(tp, ebuf, sizeof(ebuf));
                 rDebug("tls", "SSL_read %s", ebuf);
+                //  Includes a transport close with no close_notify, which an on-path peer can forge
+                return R_ERR_NETWORK;
             }
             return R_ERR_CANT_READ;
         }
@@ -13989,9 +14393,7 @@ static int loadCert(Rtls *tp, SSL_CTX *ctx, cchar *buf, size_t len, int type, cc
                 rSetSocketError(tp->sock, "Unable to use certificate %s", path);
             } else {
                 loaded = 1;
-                /*
-                    Load chain certificates after the leaf. SSL_CTX_add_extra_chain_cert takes ownership on success.
-                 */
+                //  Load chain certificates after the leaf. SSL_CTX_add_extra_chain_cert takes ownership on success.
                 if (type == FORMAT_PEM) {
                     while ((extra = PEM_read_bio_X509(bio, NULL, 0, NULL)) != 0) {
                         if (SSL_CTX_add_extra_chain_cert(ctx, extra) != 1) {
@@ -14072,9 +14474,15 @@ static int loadKey(Rtls *tp, SSL_CTX *ctx, cchar *buf, size_t len, int type, cch
         Strip off EC parameters
      */
     if ((cp = sncontains(buf, "-----END EC PARAMETERS-----", len)) != NULL) {
-        //  len must shrink with buf: BIO_new_mem_buf below would otherwise read past the end
-        len -= (size_t) (&cp[28] - buf);
-        buf = &cp[28];
+        cp += sizeof("-----END EC PARAMETERS-----") - 1;
+        if (cp < &buf[len] && *cp == '\r') {
+            cp++;
+        }
+        if (cp < &buf[len] && *cp == '\n') {
+            cp++;
+        }
+        len -= (size_t) (cp - buf);
+        buf = cp;
     }
     if ((bio = BIO_new_mem_buf((void*) buf, (int) len)) == 0) {
         rSetSocketError(tp->sock, "Unable to allocate memory for key %s", path);
@@ -14156,18 +14564,15 @@ static int verifyPeerCertificate(int ok, X509_STORE_CTX *xctx)
     error = X509_STORE_CTX_get_error(xctx);
 
     /*
-        Start from OpenSSL's own verdict. This routine may only ever RELAX that verdict, and only
-        for the specific errors the configuration explicitly waives. It must never widen it.
-        Overriding "ok" here would accept every error not enumerated below -- including expired,
-        revoked, bad-signature and hostname-mismatch certificates.
+        Only relax OpenSSL's verdict, and only for errors the configuration explicitly waives.
+        Overriding "ok" would accept every error not listed below, including expired and revoked certificates.
      */
     if (ok) {
         return 1;
     }
     /*
-        Extract names for diagnostics only. A failure to read a name must not decide the handshake.
-        X509_NAME_get_text_by_NID returns -1 when the field is absent, which is normal for a
-        modern SAN-only certificate, so peerName must be initialized before it is used.
+        Names are for diagnostics only and must not decide the handshake. A SAN-only certificate has no
+        common name, so peerName starts empty.
      */
     peerName[0] = '\0';
     X509_NAME_oneline(X509_get_subject_name(cert), subject, sizeof(subject) - 1);
@@ -14183,10 +14588,7 @@ static int verifyPeerCertificate(int ok, X509_STORE_CTX *xctx)
     case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT:
     case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
     case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
-        /*
-            The issuer cannot be established. Waived only when the operator has explicitly
-            disabled issuer verification, which is how self-signed certificates are accepted.
-         */
+        //  Waived only when issuer verification is explicitly disabled, as for self-signed certificates
         if (tp->verifyIssuer != 1) {
             return 1;
         }
@@ -14225,9 +14627,7 @@ static int setCiphers(SSL_CTX *ctx, cchar *ciphers)
     for (char *cp = cbuf; *cp; cp++) {
         if (*cp == ',') *cp = ':';
     }
-    /*
-        Apply both TLS version-specific lists; fail only if neither accepts the list.
-     */
+    //  Apply both TLS version-specific lists; fail only if neither accepts the list
     suites13Set = SSL_CTX_set_ciphersuites(ctx, cbuf) == 1;
     list12Set = SSL_CTX_set_cipher_list(ctx, cbuf) == 1;
     if (!suites13Set && !list12Set) {
@@ -14412,6 +14812,7 @@ void opensslDummy(void)
     #include "psa/crypto.h"
     #include "mbedtls/debug.h"
     #include "mbedtls/error.h"
+    #include "mbedtls/oid.h"
     #include "mbedtls/check_config.h"
 
     #if MBEDTLS_VERSION_NUMBER < 0x03060700
@@ -14419,6 +14820,9 @@ void opensslDummy(void)
     #endif
 
 /* Require a clock for certificate validity checks; ESP-IDF can disable CONFIG_MBEDTLS_HAVE_TIME_DATE. */
+    #if ESP32
+        #include "esp_crt_bundle.h"
+    #endif
     #if ESP32 && !defined(MBEDTLS_HAVE_TIME_DATE)
         #error "R requires MBEDTLS_HAVE_TIME_DATE on ESP32: set CONFIG_MBEDTLS_HAVE_TIME_DATE=y"
     #endif
@@ -14447,6 +14851,9 @@ typedef struct Rtls {
     uint configured : 1;                   /* TLS configured -- requires a free */
     uint dirty : 1;                        /* Settings changed since configured */
     uint server : 1;
+    uint bundle : 1;                       /* Peer verified against the ESP-IDF certificate bundle */
+    size_t pending;                        /* Length of a write MbedTLS holds unsent */
+    cvoid *pendingBuf;                     /* Buffer of that write: a retry must repeat it */
     int verifyPeer : 2;                    /* Verify the peer certificate */
     int verifyIssuer : 2;                  /* Verify issuer of peer cer. Set to 0 to permit self signed cers */
     mbedtls_ssl_context ctx;               /* SSL state */
@@ -14456,6 +14863,11 @@ typedef struct Rtls {
     mbedtls_x509_crl revoke;               /* Certificate revoke list */
     mbedtls_pk_context key;                /* Private key */
 } Rtls;
+
+#if ESP32
+//  Defined by the ESP-IDF certificate bundle, which installs it with esp_crt_bundle_attach but does not declare it
+extern int esp_crt_verify_callback(void *buf, mbedtls_x509_crt *const crt, const int depth, uint32_t *const flags);
+#endif
 
 static mbedtls_ssl_cache_context  cache;   /* Session cache context */
 static mbedtls_ctr_drbg_context   ctr;     /* Counter random generator state */
@@ -14472,9 +14884,7 @@ static char *defaultCiphers;               /* Default Ciphers to use for connect
 static int defaultVerifyPeer = 1;          /* Verify peer certificates */
 static int defaultVerifyIssuer = 1;        /* Verify issuer of peer certificates */
 
-/*
-    Default to forward-secret AEAD suites; skip suites absent from MbedTLS.
- */
+//  Default to forward-secret AEAD suites; skip suites absent from MbedTLS
 static const int serverCiphers[] = {
     MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
     MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
@@ -14488,10 +14898,32 @@ static const int serverCiphers[] = {
     0
 };
 
+/*
+    Key exchange groups. The finite field groups are omitted: a TLS 1.3 client names the group in its key share,
+    and ffdhe8192 costs the server about half a second of CPU per handshake.
+ */
+static const uint16_t tlsGroups[] = {
+#if defined(MBEDTLS_ECP_HAVE_CURVE25519)
+    MBEDTLS_SSL_IANA_TLS_GROUP_X25519,
+#endif
+#if defined(MBEDTLS_ECP_HAVE_SECP256R1)
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+#endif
+#if defined(MBEDTLS_ECP_HAVE_SECP384R1)
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+#endif
+#if defined(MBEDTLS_ECP_HAVE_SECP521R1)
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+#endif
+    MBEDTLS_SSL_IANA_TLS_GROUP_NONE
+};
+
 /********************************** Forwards **********************************/
 
+static int configTls(Rtls *tp, bool server);
 static int *getCipherSuite(char *ciphers);
 static int handshake(Rtls *tp, Ticks deadline);
+static bool isSelfIssued(mbedtls_x509_crt *crt);
 static int parseCert(Rtls *tp, mbedtls_x509_crt *cert, cchar *path);
 static int parseKey(Rtls *tp, mbedtls_pk_context *key, cchar *path);
 static int parseRevoke(Rtls *tp, mbedtls_x509_crl *crl, cchar *path);
@@ -14589,22 +15021,61 @@ PUBLIC void rCloseTls(Rtls *tp)
 }
 
 /*
-    Check chain depth without clearing other verification failures. The leaf is depth zero.
+    Check chain depth and revocation coverage without clearing other verification failures.
+    The leaf is depth zero.
  */
-static int verifyDepth(void *arg, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+static int verifyChain(void *arg, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 {
-    (void) arg;
-    (void) crt;
+    Rtls             *tp;
+    mbedtls_x509_crl *crl;
 
-    if (depth > ME_R_TLS_MAX_DEPTH) {
+    tp = arg;
+
+#if ESP32
+    /*
+        The bundle's own check runs first: it clears the flags when a bundled root signs the chain, so
+        this policy must be applied after it.
+     */
+    if (tp->bundle) {
+        int rc;
+        if ((rc = esp_crt_verify_callback(NULL, crt, depth, flags)) != 0) {
+            return rc;
+        }
+    }
+#endif
+    //  ME_R_TLS_MAX_DEPTH counts intermediates, as OpenSSL's verify depth does: the leaf and trust anchor are free
+    if (depth > ME_R_TLS_MAX_DEPTH + 1) {
         *flags |= MBEDTLS_X509_BADCERT_OTHER;
+    }
+    //  A server's host name comes from subjectAltName only (RFC 9525), as OpenSSL 4.1 requires
+    if (depth == 0 && !tp->server && !mbedtls_x509_crt_has_ext_type(crt, MBEDTLS_X509_EXT_SUBJECT_ALT_NAME)) {
+        *flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
+    }
+    /*
+        A revocation list applies to the whole chain, as OpenSSL's CRL_CHECK_ALL does. MbedTLS skips
+        a certificate whose issuer has no list, so such a certificate is refused here.
+     */
+    if (tp->revokeFile && !isSelfIssued(crt)) {
+        for (crl = &tp->revoke; crl && crl->version; crl = crl->next) {
+            if (crl->issuer_raw.len == crt->issuer_raw.len &&
+                memcmp(crl->issuer_raw.p, crt->issuer_raw.p, crt->issuer_raw.len) == 0) {
+                break;
+            }
+        }
+        if (!crl || !crl->version) {
+            *flags |= MBEDTLS_X509_BADCRL_NOT_TRUSTED;
+        }
     }
     return 0;
 }
 
-/*
-    Release client configuration for rebuilding. Listeners share theirs with accepted connections.
- */
+static bool isSelfIssued(mbedtls_x509_crt *crt)
+{
+    return crt->issuer_raw.len == crt->subject_raw.len &&
+           memcmp(crt->issuer_raw.p, crt->subject_raw.p, crt->issuer_raw.len) == 0;
+}
+
+//  Release client configuration for rebuilding. Listeners share theirs with accepted connections
 static void resetConfig(Rtls *tp)
 {
     //  The connection context references the configuration, so it goes first
@@ -14626,20 +15097,30 @@ static void resetConfig(Rtls *tp)
 
 PUBLIC int rConfigTls(Rtls *tp, bool server)
 {
-    RSocketCustom custom;
-    char          *alpn, *last, *token;
-    int           flags, rc;
+    int rc;
 
     if (tp->configured) {
         if (!tp->dirty) {
             return 0;
         }
-
         resetConfig(tp);
     }
     tp->dirty = 0;
     tp->server = server;
     tp->configured = 1;
+
+    if ((rc = configTls(tp, server)) < 0) {
+        //  Rebuild on the next attempt rather than handshake with a partial configuration
+        tp->dirty = 1;
+    }
+    return rc;
+}
+
+static int configTls(Rtls *tp, bool server)
+{
+    RSocketCustom custom;
+    char          *alpn, *last, *token;
+    int           flags, rc;
 
     mbedtls_ssl_config_init(&tp->conf);
     mbedtls_pk_init(&tp->key);
@@ -14662,6 +15143,10 @@ PUBLIC int rConfigTls(Rtls *tp, bool server)
 
     if (server && tp->verifyPeer == 1 && !tp->caFile) {
         return rSetSocketError(tp->sock, "Client certificate verification requires a certificate authority");
+    }
+    if (tp->verifyPeer == 1 && tp->revokeFile && !tp->caFile) {
+        //  Without an authority the list has no chain to apply to (and the ESP32 bundle accepts no list)
+        return rSetSocketError(tp->sock, "A certificate revocation list requires a certificate authority");
     }
     if (tp->certFile) {
         if (parseCert(tp, &tp->cert, tp->certFile) != 0) {
@@ -14694,6 +15179,7 @@ PUBLIC int rConfigTls(Rtls *tp, bool server)
         return R_ERR_CANT_INITIALIZE;
     }
     mbedtls_ssl_conf_min_tls_version(&tp->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_groups(&tp->conf, tlsGroups);
     mbedtls_ssl_conf_rng(&tp->conf, mbedtls_ctr_drbg_random, &ctr);
 
     /*
@@ -14703,11 +15189,22 @@ PUBLIC int rConfigTls(Rtls *tp, bool server)
     mbedtls_ssl_conf_authmode(&tp->conf,
                               tp->verifyPeer == 1 ? MBEDTLS_SSL_VERIFY_OPTIONAL : MBEDTLS_SSL_VERIFY_NONE);
 
-    if (tp->verifyPeer == 1) {
+#if ESP32
+    tp->bundle = 0;
+    if (tp->verifyPeer == 1 && !tp->caFile) {
         /*
-            Enforce ME_R_TLS_MAX_DEPTH; MbedTLS has no runtime depth setter.
+            Verify against the ESP-IDF certificate bundle. Attaching installs the bundle's verify callback,
+            so it is attached before ours, which calls it and then applies the policy below.
          */
-        mbedtls_ssl_conf_verify(&tp->conf, verifyDepth, tp);
+        if (esp_crt_bundle_attach(&tp->conf) != ESP_OK) {
+            return rSetSocketError(tp->sock, "Cannot attach the certificate bundle");
+        }
+        tp->bundle = 1;
+    }
+#endif
+    if (tp->verifyPeer == 1) {
+        //  Enforce ME_R_TLS_MAX_DEPTH (MbedTLS has no runtime depth setter) and chain-wide revocation
+        mbedtls_ssl_conf_verify(&tp->conf, verifyChain, tp);
     }
     if (tp->ciphers) {
         tp->cipherSuite = getCipherSuite(tp->ciphers);
@@ -14781,6 +15278,7 @@ PUBLIC int rUpgradeTls(Rtls *tp, Socket fd, cchar *peer, Ticks deadline)
     //  A reconnect reuses this Rtls and rCloseTls is skipped once the socket has seen EOF
     mbedtls_ssl_free(&tp->ctx);
     tp->connected = 0;
+    tp->pending = 0;
     mbedtls_ssl_init(&tp->ctx);
     if ((rc = mbedtls_ssl_setup(&tp->ctx, &tp->conf)) < 0) {
         mbedtls_strerror(-rc, ebuf, sizeof(ebuf));
@@ -14795,8 +15293,8 @@ PUBLIC int rUpgradeTls(Rtls *tp, Socket fd, cchar *peer, Ticks deadline)
     if (tp->session) {
         mbedtls_ssl_set_session(&tp->ctx, tp->session);
     }
-    if (handshake(tp, deadline) < 0) {
-        return R_ERR_CANT_INITIALIZE;
+    if ((rc = handshake(tp, deadline)) < 0) {
+        return rc == R_ERR_CANT_COMPLETE ? rc : R_ERR_CANT_INITIALIZE;
     }
     return 0;
 }
@@ -14808,8 +15306,14 @@ static int handshake(Rtls *tp, Ticks deadline)
 
     mask = R_IO;
     for (;;) {
-        //  A timeout returns zero. Set rc so a timeout on the first wait is not taken for success.
-        if (rWaitForIO(tp->sock->wait, mask, deadline) <= 0) {
+        /*
+            A timeout returns zero. Set rc so a timeout on the first wait is not taken for success.
+            R_ERR_CANT_COMPLETE: the socket and this TLS state were freed while waiting.
+         */
+        if ((rc = rWaitForIO(tp->sock->wait, mask, deadline)) <= 0) {
+            if (rc < 0) {
+                return rc;
+            }
             rc = MBEDTLS_ERR_SSL_TIMEOUT;
             break;
         }
@@ -14850,6 +15354,8 @@ static int handshake(Rtls *tp, Ticks deadline)
             rSetSocketError(tp->sock, "Certificate not yet valid");
         } else if (vrc & MBEDTLS_X509_BADCERT_REVOKED) {
             rSetSocketError(tp->sock, "Certificate revoked");
+        } else if (vrc & MBEDTLS_X509_BADCRL_NOT_TRUSTED) {
+            rSetSocketError(tp->sock, "No certificate revocation list for the certificate issuer");
         } else if (vrc & MBEDTLS_X509_BADCERT_CN_MISMATCH) {
             if (tp->verifyPeer) {
                 rSetSocketError(tp->sock, "Certificate hostname mismatch. Expecting %s",
@@ -14918,10 +15424,11 @@ PUBLIC ssize rReadTls(Rtls *tp, void *buf, size_t len)
                 return R_ERR_CANT_READ;
             } else {
                 rDebug("tls", "readSSL: error -0x%x", -rc);
-                return R_ERR_CANT_READ;
+                return R_ERR_NETWORK;
             }
         } else if (rc == 0) {
-            return R_ERR_CANT_READ;
+            //  The transport closed without a close_notify
+            return R_ERR_NETWORK;
         }
         break;
     }
@@ -14940,10 +15447,20 @@ PUBLIC ssize rWriteTls(Rtls *tp, cvoid *buf, size_t len)
     if (len <= 0) {
         return R_ERR_BAD_ARGS;
     }
+    /*
+        MbedTLS keeps the record it built from a write it could not send, and on the next call sends that record
+        and reports the new length written. A retry must name the same buffer and length, as OpenSSL requires.
+     */
+    if (tp->pending && (buf != tp->pendingBuf || len < tp->pending)) {
+        tp->pending = 0;
+        rSetSocketError(tp->sock, "TLS write retried with a different buffer");
+        return R_ERR_CANT_WRITE;
+    }
     totalWritten = 0;
     rc = 0;
     do {
-        toWrite = (len > (ssize) MBEDTLS_SSL_MAX_CONTENT_LEN) ? MBEDTLS_SSL_MAX_CONTENT_LEN : (size_t) len;
+        toWrite = tp->pending ? tp->pending :
+                  (len > (ssize) MBEDTLS_SSL_MAX_CONTENT_LEN) ? MBEDTLS_SSL_MAX_CONTENT_LEN : (size_t) len;
         rc = mbedtls_ssl_write(&tp->ctx, (uchar*) buf, toWrite);
         if (rc <= 0) {
             if (rc == MBEDTLS_ERR_SSL_WANT_READ ||
@@ -14951,8 +15468,11 @@ PUBLIC ssize rWriteTls(Rtls *tp, cvoid *buf, size_t len)
                 rc == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET ||
                 rc == MBEDTLS_ERR_SSL_ASYNC_IN_PROGRESS ||
                 rc == MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS) {
+                tp->pending = toWrite;
+                tp->pendingBuf = buf;
                 break;
             }
+            tp->pending = 0;
             if (rc == MBEDTLS_ERR_NET_CONN_RESET) {
                 return R_ERR_CANT_WRITE;
             } else {
@@ -14960,6 +15480,7 @@ PUBLIC ssize rWriteTls(Rtls *tp, cvoid *buf, size_t len)
                 return R_ERR_CANT_WRITE;
             }
         } else {
+            tp->pending = 0;
             totalWritten += rc;
             buf = (void*) ((char*) buf + rc);
             len -= (size_t) rc;
@@ -15261,9 +15782,7 @@ static void logCiphers(Rtls *tp)
     }
 }
 
-/*
-    Copy the session for reuse on another socket. Release with rFreeTlsSession.
- */
+//  Copy the session for reuse on another socket. Release with rFreeTlsSession
 PUBLIC void *rGetTlsSession(RSocket *sp)
 {
     Rtls                *tp;
@@ -15285,9 +15804,7 @@ PUBLIC void *rGetTlsSession(RSocket *sp)
     return session;
 }
 
-/*
-    Cache a session for use before the next client handshake.
- */
+//  Cache a session for use before the next client handshake
 PUBLIC void rSetTlsSession(RSocket *sp, void *session)
 {
     Rtls *tp;

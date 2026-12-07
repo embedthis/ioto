@@ -45,8 +45,8 @@ static void formatLimits()
     tmatch(cp, "4294967295");
     rFree(cp);
     /*
-        Hex with the top bit set. %X must read the same width as %x - promoting it to 64 bits
-        read eight bytes of varargs for a four-byte argument.
+        Hex with the top bit set. %X must read the same width as %x, not promote a
+        four-byte argument to 64 bits.
      */
     cp = sfmt("%x", 0xDEADBEEF);
     tmatch(cp, "deadbeef");
@@ -75,9 +75,7 @@ static void formatLimits()
     tmatch(cp, "1777777777777777777777");
     rFree(cp);
 
-    /*
-        The signed conversions still sign.
-     */
+    //  The signed conversions still sign.
     cp = sfmt("%lld", (int64) -1);
     tmatch(cp, "-1");
     rFree(cp);
@@ -151,9 +149,7 @@ static void numberLimits()
     cp = sitosbuf(buf, sizeof(buf), 255, 2);
     tmatch(cp, "11111111");
 
-    /*
-        A buffer exactly large enough, then one byte too small.
-     */
+    //  A buffer exactly large enough, then one byte too small.
     cp = sitosbuf(buf, 5, 1234, 10);
     tmatch(cp, "1234");
     cp = sitosbuf(buf, 4, 1234, 10);
@@ -178,9 +174,7 @@ static void numberLimits()
     rc = sparseUint("9223372036854775808", 10, INT64_MAX, NULL, &value);
     teqi(rc, R_ERR_WONT_FIT);
 
-    /*
-        Zero is a legitimate value at the bottom of every range.
-     */
+    //  Zero is a legitimate value at the bottom of every range.
     rc = sparseUint("0", 10, 0, NULL, &value);
     teqi(rc, 0);
     teqz(value, 0);
@@ -226,9 +220,7 @@ static void numberPredicates()
     is = sfnumber(".");
     tfalse(is);
 
-    /*
-        Two decimal points is not a number however plausible each half looks.
-     */
+    //  Two decimal points is not a number however plausible each half looks.
     is = sfnumber("1.2.3");
     tfalse(is);
 
@@ -251,17 +243,13 @@ static void copyLimits()
     char  guard[16];
     ssize len;
 
-    /*
-        Exactly filling the buffer: seven characters plus the terminator in eight bytes.
-     */
+    //  Exactly filling the buffer: seven characters plus the terminator in eight bytes.
     len = scopy(buf, sizeof(buf), "1234567");
     teqz(len, 7);
     tmatch(buf, "1234567");
     teqi(buf[7], 0);
 
-    /*
-        One more does not fit. The call reports it rather than truncating silently.
-     */
+    //  One more does not fit. The call reports it rather than truncating silently.
     len = scopy(buf, sizeof(buf), "12345678");
     teqz(len, R_ERR_WONT_FIT);
 
@@ -269,9 +257,7 @@ static void copyLimits()
     teqz(len, 0);
     tmatch(buf, "");
 
-    /*
-        sncopy takes a count as well as a capacity. The smaller of the two wins.
-     */
+    //  sncopy takes a count as well as a capacity. The smaller of the two wins.
     len = sncopy(buf, sizeof(buf), "abcdefghij", 3);
     teqz(len, 3);
     tmatch(buf, "abc");
@@ -283,16 +269,14 @@ static void copyLimits()
     len = sncopy(buf, sizeof(buf), "abcdefghij", 8);
     teqz(len, R_ERR_WONT_FIT);
 
-    /*
-        A count longer than the source stops at the source's terminator.
-     */
+    //  A count longer than the source stops at the source's terminator.
     len = sncopy(buf, sizeof(buf), "ab", 100);
     teqz(len, 2);
     tmatch(buf, "ab");
 
     /*
-        sjoinbuf into a buffer that holds both halves exactly - fifteen characters plus the
-        terminator in sixteen bytes - and then one character too many.
+        sjoinbuf into a buffer that holds both halves exactly (fifteen characters plus the
+        terminator in sixteen bytes), and then one character too many.
      */
     len = sjoinbuf(guard, sizeof(guard), "0123456789", "abcde");
     teqz(len, 15);
@@ -312,17 +296,13 @@ static void compareLimits()
 {
     int rc;
 
-    /*
-        A count of zero compares nothing, so everything is equal.
-     */
+    //  A count of zero compares nothing, so everything is equal.
     rc = sncmp("abc", "xyz", 0);
     teqi(rc, 0);
     rc = sncaselesscmp("abc", "xyz", 0);
     teqi(rc, 0);
 
-    /*
-        Equal for the first n, differing after it.
-     */
+    //  Equal for the first n, differing after it.
     rc = sncmp("abcX", "abcY", 3);
     teqi(rc, 0);
     rc = sncmp("abcX", "abcY", 4);
@@ -330,9 +310,7 @@ static void compareLimits()
     rc = sncmp("abcY", "abcX", 4);
     teqi(rc, 1);
 
-    /*
-        One string is a prefix of the other, and n reaches past the shorter one.
-     */
+    //  One string is a prefix of the other, and n reaches past the shorter one.
     rc = sncmp("ab", "abc", 3);
     teqi(rc, -1);
     rc = sncmp("abc", "ab", 3);
@@ -349,9 +327,7 @@ static void compareLimits()
     rc = sncaselesscmp("ABC", "abc", 10);
     teqi(rc, 0);
 
-    /*
-        A count past the representable range is refused rather than wrapping.
-     */
+    //  A count past the representable range is refused rather than wrapping.
     rc = sncmp("a", "b", (size_t) MAXINT + 1);
     teqi(rc, 0);
     rc = sncaselesscmp("a", "b", (size_t) MAXINT + 1);
@@ -391,9 +367,7 @@ static void searchLimits()
     cp = sncaselesscontains("abcDEF", "xyz", 6);
     tnull(cp);
 
-    /*
-        A suffix that is the whole string, and one longer than the string.
-     */
+    //  A suffix that is the whole string, and one longer than the string.
     cp = sends("abc", "abc");
     tnotnull(cp);
     cp = sends("abc", "abcd");
@@ -427,9 +401,7 @@ static void substringLimits()
     tmatch(cp, "abcdef");
     rFree(cp);
 
-    /*
-        A length past the end of the string stops at the terminator.
-     */
+    //  A length past the end of the string stops at the terminator.
     cp = ssub("abcdef", 0, 100);
     tmatch(cp, "abcdef");
     rFree(cp);
@@ -442,9 +414,7 @@ static void substringLimits()
     tmatch(cp, "");
     rFree(cp);
 
-    /*
-        Trimming a string made entirely of the trim set leaves nothing.
-     */
+    //  Trimming a string made entirely of the trim set leaves nothing.
     scopy(buf, sizeof(buf), "xxxx");
     cp = strim(buf, "x", R_TRIM_BOTH);
     tmatch(cp, "");
@@ -475,18 +445,14 @@ static void tokenLimits()
     char buf[64];
     char *cp, *last;
 
-    /*
-        No delimiter present: the whole string is one token and the remainder is empty.
-     */
+    //  No delimiter present: the whole string is one token and the remainder is empty.
     scopy(buf, sizeof(buf), "abc");
     cp = stok(buf, ",", &last);
     tmatch(cp, "abc");
     cp = stok(NULL, ",", &last);
     tnull(cp);
 
-    /*
-        Leading and repeated delimiters produce no empty tokens.
-     */
+    //  Leading and repeated delimiters produce no empty tokens.
     scopy(buf, sizeof(buf), ",,a,,b,,");
     cp = stok(buf, ",", &last);
     tmatch(cp, "a");
@@ -495,16 +461,12 @@ static void tokenLimits()
     cp = stok(NULL, ",", &last);
     tnull(cp);
 
-    /*
-        A string made only of delimiters yields nothing at all.
-     */
+    //  A string made only of delimiters yields nothing at all.
     scopy(buf, sizeof(buf), ",,,");
     cp = stok(buf, ",", &last);
     tnull(cp);
 
-    /*
-        ssplit keeps empty fields where stok discards them - the difference between the two.
-     */
+    //  ssplit keeps empty fields where stok discards them.
     scopy(buf, sizeof(buf), ",a");
     cp = ssplit(buf, ",", &last);
     tmatch(cp, "");
@@ -525,9 +487,7 @@ static void tokenLimits()
     tmatch(cp, "");
     tmatch(last, "abc");
 
-    /*
-        An empty pattern matches nothing, so the whole string comes back.
-     */
+    //  An empty pattern matches nothing, so the whole string comes back.
     scopy(buf, sizeof(buf), "abc");
     cp = sptok(buf, "", &last);
     tmatch(cp, "abc");
@@ -550,16 +510,12 @@ static void templateLimits()
     tmatch(cp, "value");
     rFree(cp);
 
-    /*
-        No reference at all is returned unchanged.
-     */
+    //  No reference at all is returned unchanged.
     cp = stemplate("plain text", keys);
     tmatch(cp, "plain text");
     rFree(cp);
 
-    /*
-        An unclosed reference at the very end of the string.
-     */
+    //  An unclosed reference at the very end of the string.
     cp = stemplate("${name", keys);
     tnotnull(cp);
     rFree(cp);
@@ -580,9 +536,7 @@ static void templateLimits()
     tnotnull(cp);
     rFree(cp);
 
-    /*
-        The bare form without braces.
-     */
+    //  The bare form without braces.
     cp = stemplate("$name", keys);
     tmatch(cp, "value");
     rFree(cp);
@@ -602,9 +556,7 @@ static void bufferLimits()
     ssize  len;
     int    rc;
 
-    /*
-        A zero initial size falls back to the module default rather than allocating nothing.
-     */
+    //  A zero initial size falls back to the module default rather than allocating nothing.
     bp = rAllocBuf(0);
     tnotnull(bp);
     size = rGetBufSize(bp);
@@ -614,26 +566,20 @@ static void bufferLimits()
     bp = rAllocBuf(1);
     tnotnull(bp);
 
-    /*
-        Writing past the initial size grows the buffer rather than truncating.
-     */
+    //  Writing past the initial size grows the buffer rather than truncating.
     len = rPutStringToBuf(bp, "0123456789012345678901234567890123456789");
     teqz(len, 40);
     size = rGetBufLength(bp);
     teqz(size, 40);
     rFreeBuf(bp);
 
-    /*
-        A statically declared buffer initialised in place.
-     */
+    //  A statically declared buffer initialised in place.
     bp = rAllocBuf(16);
     rc = rInitBuf(bp, 0);
     teqi(rc, R_ERR_BAD_ARGS);
     rFreeBuf(bp);
 
-    /*
-        Growth requests at and past the module maximum.
-     */
+    //  Growth requests at and past the module maximum.
     bp = rAllocBuf(64);
     rc = rGrowBuf(bp, 0);
     teqi(rc, R_ERR_BAD_ARGS);
@@ -655,9 +601,7 @@ static void bufferLimits()
     size = rGetBufLength(bp);
     teqz(size, 3);
 
-    /*
-        An adjustment that lands inside the buffer is applied.
-     */
+    //  An adjustment that lands inside the buffer is applied.
     rAdjustBufEnd(bp, -1);
     size = rGetBufLength(bp);
     teqz(size, 2);
@@ -667,9 +611,7 @@ static void bufferLimits()
     teqz(size, 0);
     rFreeBuf(bp);
 
-    /*
-        A block read of exactly the buffer contents, then one past.
-     */
+    //  A block read of exactly the buffer contents, then one past.
     bp = rAllocBuf(64);
     rPutStringToBuf(bp, "abcd");
     len = rGetBlockFromBuf(bp, fixed, 4);
@@ -692,9 +634,7 @@ static void listLimits()
     lp = rAllocList(0, 0);
     tnotnull(lp);
 
-    /*
-        Every access into an empty list is out of range.
-     */
+    //  Every access into an empty list is out of range.
     item = rGetItem(lp, 0);
     tnull(item);
     item = rGetItem(lp, -1);
@@ -707,17 +647,13 @@ static void listLimits()
     rc = rAddItem(lp, "b");
     teqi(rc, 1);
 
-    /*
-        The last valid index, then one past it.
-     */
+    //  The last valid index, then one past it.
     item = rGetItem(lp, 1);
     tmatch(item, "b");
     item = rGetItem(lp, 2);
     tnull(item);
 
-    /*
-        Inserting at the end is append; inserting past the end grows the list with null holes.
-     */
+    //  Inserting at the end is append; inserting past the end grows the list with null holes.
     rc = rInsertItemAt(lp, 2, "c");
     teqi(rc, 2);
     rc = rGetListLength(lp);
@@ -726,9 +662,7 @@ static void listLimits()
     rc = rInsertItemAt(lp, -1, "bad");
     teqi(rc, R_ERR_BAD_ARGS);
 
-    /*
-        Setting past the end extends the list rather than failing.
-     */
+    //  Setting past the end extends the list rather than failing.
     item = rSetItem(lp, 10, "far");
     tnull(item);
     rc = rGetListLength(lp);
@@ -741,9 +675,7 @@ static void listLimits()
     item = rSetItem(lp, -1, "bad");
     tnull(item);
 
-    /*
-        Removing the first and the last leaves the list consistent.
-     */
+    //  Removing the first and the last leaves the list consistent.
     rc = rRemoveItemAt(lp, 0);
     teqi(rc, 0);
     rc = rGetListLength(lp);
@@ -768,9 +700,7 @@ static void hashLimits()
     char  name[32];
     int   i, count;
 
-    /*
-        A hash asked for zero buckets still works; it grows on demand.
-     */
+    //  A hash asked for zero buckets still works; it grows on demand.
     table = rAllocHash(0, R_DYNAMIC_NAME | R_STATIC_VALUE);
     tnotnull(table);
     count = rGetHashLength(table);
@@ -793,9 +723,7 @@ static void hashLimits()
         tmatch(value, "v");
     }
 
-    /*
-        Removing every entry returns the table to empty without corrupting the chains.
-     */
+    //  Removing every entry returns the table to empty without corrupting the chains.
     for (i = 0; i < 500; i++) {
         sfmtbuf(name, sizeof(name), "key-%d", i);
         rRemoveName(table, name);
@@ -804,9 +732,7 @@ static void hashLimits()
     teqi(count, 0);
     rFreeHash(table);
 
-    /*
-        An empty name is a legitimate key, distinct from an absent one.
-     */
+    //  An empty name is a legitimate key, distinct from an absent one.
     table = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
     rAddName(table, "", "empty", 0);
     value = rLookupName(table, "");
@@ -881,8 +807,7 @@ static void timeLimits()
 
     /*
         The HTTP date round trip. rGetHttpDate takes ticks and truncates to the second, so the
-        value that comes back is the same instant rounded down - not the same instant divided by
-        a thousand.
+        value that comes back is the same instant rounded down.
      */
     when = 1762810108000LL;
     cp = rGetHttpDate(when);
@@ -902,18 +827,14 @@ static void timeLimits()
     teqz(parsed, 1762810108000LL);
     rFree(cp);
 
-    /*
-        The epoch itself.
-     */
+    //  The epoch itself.
     cp = rGetHttpDate(0);
     tnotnull(cp);
     parsed = rParseHttpDate(cp);
     teqz(parsed, 0);
     rFree(cp);
 
-    /*
-        Garbage in, zero out - and no crash on an absent string.
-     */
+    //  Garbage in, zero out, and no crash on an absent string.
     parsed = rParseHttpDate("not a date");
     teqz(parsed, 0);
     parsed = rParseHttpDate("");
@@ -923,7 +844,7 @@ static void timeLimits()
 
     /*
         rGetRemainingTicks before the deadline, at it, and past it. Past it the result goes
-        negative rather than clamping at zero - that is the signal that the deadline has already
+        negative rather than clamping at zero: that is the signal that the deadline has already
         elapsed, and by how much, so a caller tests for <= 0 rather than == 0.
      */
     remaining = rGetRemainingTicks(rGetTicks(), 1000);
@@ -949,17 +870,13 @@ static void isoDateLimits()
     when = rParseIsoDate("2025-11-10T21:28:28Z");
     ttrue(when > 0);
 
-    /*
-        Every field at its boundary.
-     */
+    //  Every field at its boundary.
     when = rParseIsoDate("1970-01-01T00:00:00Z");
     teqz(when, 0);
     when = rParseIsoDate("2025-12-31T23:59:59Z");
     ttrue(when > 0);
 
-    /*
-        Each field one past its range.
-     */
+    //  Each field one past its range.
     when = rParseIsoDate("2025-13-01T00:00:00Z");
     teqz(when, -1);
     when = rParseIsoDate("2025-00-01T00:00:00Z");
@@ -971,9 +888,7 @@ static void isoDateLimits()
     when = rParseIsoDate("2025-01-01T00:60:00Z");
     teqz(when, -1);
 
-    /*
-        Truncated at every point, and outright garbage.
-     */
+    //  Truncated at every point, and outright garbage.
     when = rParseIsoDate("2025");
     teqz(when, -1);
     when = rParseIsoDate("2025-11");

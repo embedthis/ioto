@@ -1,15 +1,9 @@
 /*
     db.json5 - Seed data loaded on first run, when the User table is empty
 
-    THIS FILE DELIBERATELY DEFINES NO USERS.
+    This file deliberately defines no users, so no device ships with a known password.
 
-    It used to seed three accounts - admin, guest and super - all with the password "demo", and all
-    three hashes were published in the source distribution. An integrator who followed every
-    documented pre-deployment step still shipped a device with a known administrative password, and
-    the "super" account, which holds the highest role in the hierarchy, was not mentioned in the
-    README at all, so it was the one least likely to be noticed and removed.
-
-    Create your own account instead. From the top of the Ioto source tree, after make, the password
+    Create your own account. From the top of the Ioto source tree, after make, the password
     utility generates the BF1 hash. The hash covers the username and the realm ('web' unless
     web.json5 sets auth.realm or name):
 

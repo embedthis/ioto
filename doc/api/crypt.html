@@ -853,10 +853,10 @@ SHA256 context for computation.
     <dl><dt><b>Description</b>:</dt><dd>Compare two strings using constant-time comparison to prevent timing attacks. Both strings must be the same length. Use for comparing sensitive data like passwords or tokens.</dd></dl>
     <dl><dt>Parameters:</dt><dd>
     <table class="parameters" title="Parameters">
-    <tr><td class="param">a</td><td>First string to compare. Must not be NULL.</td></tr>
-    <tr><td class="param">b</td><td>Second string to compare. Must not be NULL.</td></tr>
+    <tr><td class="param">a</td><td>First string to compare.</td></tr>
+    <tr><td class="param">b</td><td>Second string to compare.</td></tr>
     </table></dd></dl>
-    <dl><dt>Returns:</dt><dd>True if the strings match, false otherwise.</dd></dl>
+    <dl><dt>Returns:</dt><dd>True if the strings match, false otherwise. Returns false if either string is NULL.</dd></dl>
     <dl><dt><b>API</b> Stability:</dt><dd>Evolving.</dd></dl>
   </div>
 </div>

@@ -26,11 +26,7 @@
 #ifndef ME_ROM
     #define ME_ROM 0                    /**< Build for execute from ROM */
 #endif
-/*
-    Always defined, so that code may test it as a value and not only in a preprocessor condition.
-    Release configurations define nothing at all, which made "ME_DEBUG ? a : b" an undeclared
-    identifier and broke every release build.
- */
+// Always defined so it can be tested as a value as well as in a preprocessor condition
 #ifndef ME_DEBUG
     #define ME_DEBUG 0                  /**< Build with debug symbols and assertions */
 #endif
@@ -906,8 +902,7 @@
 
 /**
     @section Word Size Detection
-    Set ME_64 and ME_WORDSIZE from pointer width, including ILP32 ABIs on 64-bit CPUs. Prefer __SIZEOF_POINTER__,
-    then architecture and data-model macros.
+    Set ME_64 and ME_WORDSIZE from pointer width (handles ILP32 ABIs on 64-bit CPUs).
  */
 #if (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8) || \
         (!defined(__SIZEOF_POINTER__) && !defined(__ILP32__) && !defined(_ILP32) && \
@@ -1022,17 +1017,12 @@
     #define _GNU_SOURCE 1
     #define __USE_XOPEN 1
     #if !ME_64
-        /*
-            Enable 64-bit off_t before system headers unless explicitly configured. Bionic below API 24 retains its
-            default; _TIME_BITS=64 also requires this setting.
-         */
+        // Enable 64-bit off_t before system headers, except on Bionic below API 24
         #define _LARGEFILE64_SOURCE 1
         #if !defined(_FILE_OFFSET_BITS) && !(defined(__ANDROID__) && __ANDROID_API__ < 24)
             #define _FILE_OFFSET_BITS 64
         #endif
-        /*
-            Request 64-bit time_t and off_t unless overridden. Older libcs ignore _TIME_BITS; 32-bit Bionic lacks 64-bit time_t.
-         */
+        // Request 64-bit time_t (needs 64-bit off_t). Not available on Bionic.
         #if !defined(_TIME_BITS) && defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64 && !defined(__ANDROID__)
             #define _TIME_BITS 64
         #endif
@@ -1739,9 +1729,8 @@ typedef int64 Ticks;
 
 #if ME_WIN_LIKE
     /*
-        Use PUBLIC on declarations and definitions. DLL consumers define ME_DLL_IMPORT for correct function
-        addresses and data access. PUBLIC_DATA declares a variable in a header and carries extern, as on Unix,
-        so each unit that includes the header references the one definition instead of defining its own.
+        Use PUBLIC on declarations and definitions. DLL consumers define ME_DLL_IMPORT. PUBLIC_DATA carries extern
+        so that headers declare, not define, the variable.
      */
     #if ME_DLL_IMPORT
         #define PUBLIC      __declspec(dllimport)
@@ -1791,18 +1780,14 @@ typedef int64 Ticks;
     portability across different toolchains.
 */
 
-/*
-    Use PRINTF_ATTRIBUTE after the parameter list for GCC/Clang and PRINTF_FORMAT before the format argument for
-    MSVC. Both are required for cross-toolchain checks.
- */
+// PRINTF_ATTRIBUTE follows the parameter list (GCC/Clang). PRINTF_FORMAT precedes the format argument (MSVC).
+
 #ifndef PRINTF_ATTRIBUTE
     #if (((__GNUC__ >= 3) || defined(__clang__)) && !DOXYGEN) || MACOSX
         /**
             Printf-style function format checking attribute.
             @description Enables GCC and Clang to check printf-style format strings against their arguments at
             compile time. Helps catch format string bugs and type mismatches early in development.
-            Clang is matched explicitly because clang-cl targets MSVC compatibility and does not define __GNUC__,
-            yet still implements the attribute.
             @param a1 1-based index of the format string parameter
             @param a2 1-based index of the first format argument parameter
             @stability Stable
@@ -1819,10 +1804,8 @@ typedef int64 Ticks;
         /**
             Printf-style format parameter annotation.
             @description Marks the format-string parameter of a printf-style function so MSVC diagnoses a
-            non-literal format string (C4774). MSVC's own format warnings apply only to CRT printf functions;
-            this SAL annotation is the only way to extend the check to a user-defined variadic. Place it
-            immediately before the parameter's type. Expands to nothing on every other toolchain, where
-            PRINTF_ATTRIBUTE carries the same information.
+            non-literal format string (C4774). Place it immediately before the parameter's type. Expands to
+            nothing on other toolchains, where PRINTF_ATTRIBUTE applies.
             @stability Stable
          */
         #define PRINTF_FORMAT _Printf_format_string_
@@ -1836,8 +1819,7 @@ typedef int64 Ticks;
         /**
             Allocator return attribute.
             @description Place after the declaration of a function that returns a newly allocated block that does
-            not alias any other pointer. Lets GCC and Clang assume the result does not alias existing memory and
-            improves the optimizer's alias and leak analysis. Expands to nothing on other compilers.
+            not alias any other pointer. Expands to nothing on other compilers.
             @stability Evolving
          */
         #define ME_MALLOC_ATTRIBUTE __attribute__((malloc))
@@ -1851,9 +1833,8 @@ typedef int64 Ticks;
         /**
             Allocator size attribute.
             @description Place after the declaration of an allocator to name the parameter that gives the size in
-            bytes of the returned block. Lets GCC and Clang compute the object size of the result, so that
-            _FORTIFY_SOURCE and -Wstringop-overflow diagnose copies that overrun an allocation. Expands to nothing
-            on other compilers.
+            bytes of the returned block, so _FORTIFY_SOURCE and -Wstringop-overflow can diagnose overruns. Expands
+            to nothing on other compilers.
             @param n 1-based index of the size parameter
             @stability Evolving
          */
@@ -1865,10 +1846,7 @@ typedef int64 Ticks;
 
 #ifndef ME_NO_SANITIZE_WRAP
     #if defined(__clang__) && defined(__has_attribute)
-        /*
-            The unsigned-shift-base sanitizer group needs clang 12. Apple numbers its clang releases differently,
-            and Apple clang 13 is the first based on LLVM 12.
-         */
+        // The unsigned-shift-base sanitizer needs clang 12 (Apple clang 13)
         #if defined(__apple_build_version__)
             #define ME_HAS_SANITIZE_WRAP (__clang_major__ >= 13)
         #else
@@ -1877,9 +1855,8 @@ typedef int64 Ticks;
         #if ME_HAS_SANITIZE_WRAP && __has_attribute(no_sanitize)
             /**
                 Intentional unsigned wraparound attribute.
-                @description Place on a function that depends on unsigned arithmetic wrapping modulo 2^N, such as
-                a hash or checksum, so that clang's unsigned-integer-overflow and unsigned-shift-base sanitizers do
-                not report it. Expands to nothing on GCC, which has no such sanitizers, and on older Clang.
+                @description Place on a function that depends on unsigned arithmetic wrapping, such as a hash or
+                checksum, so clang's unsigned overflow sanitizers do not report it. Expands to nothing elsewhere.
                 @stability Evolving
              */
             #define ME_NO_SANITIZE_WRAP __attribute__((no_sanitize("unsigned-integer-overflow", "unsigned-shift-base")))
@@ -2048,8 +2025,8 @@ typedef int64 Ticks;
         /**
             Maximum filename length for desktop/server systems.
             @description Generous filename size limit for desktop and server environments where
-            memory is less constrained and longer filenames are common. On Windows it is 280, which holds a
-            MAX_PATH (260) path with the 8 character extended-length UNC prefix and headroom for a separator.
+            memory is less constrained and longer filenames are common. On Windows it is 280 to hold MAX_PATH
+            (260) plus the extended-length UNC prefix.
             @stability Stable
         */
         #if ME_WIN_LIKE
@@ -2208,6 +2185,9 @@ typedef int64 Ticks;
 #endif
 
 #if VXWORKS
+    #ifndef SHUT_WR
+        #define SHUT_WR 1
+    #endif
     #ifndef SHUT_RDWR
         #define SHUT_RDWR 2
     #endif
@@ -2244,7 +2224,7 @@ typedef int64 Ticks;
     #define MSG_NOSIGNAL    0
     #define FILE_BINARY     "b"
     #define FILE_TEXT       "t"
-    //  The CRT spelling of close-on-exec: the descriptor is not inherited by child processes
+    // The CRT spelling of close-on-exec
     #ifndef O_CLOEXEC
         #define O_CLOEXEC   _O_NOINHERIT
     #endif
@@ -2309,6 +2289,8 @@ typedef int64 Ticks;
         #define EPROTO      134
     #endif
 
+    #undef SHUT_WR
+    #define SHUT_WR         1
     #undef SHUT_RDWR
     #define SHUT_RDWR       2
 
@@ -2337,7 +2319,7 @@ typedef int64 Ticks;
     #define open        _open
     #define putenv      _putenv
     #define read        _read
-    //  SECURITY Acceptable: - the overwrite parameter is ignored on Windows; _putenv_s always sets
+    //  SECURITY Acceptable: the overwrite parameter is ignored on Windows; _putenv_s always sets
     #define setenv(n, v, o) _putenv_s(n, v)
     #define unsetenv(n)     _putenv_s(n, "")
     #define rmdir(a)    _rmdir(a)
@@ -2348,7 +2330,7 @@ typedef int64 Ticks;
     #define unlink      _unlink
     #define write       _write
 
-    /* Map Windows file APIs and off_t to 64-bit CRT variants, including struct stat via _stat64. */
+    // Map file APIs and off_t to 64-bit CRT variants
     #undef off_t
     #define off_t       int64
     PUBLIC void         sleep(int secs);

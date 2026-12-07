@@ -12,6 +12,21 @@
 #if ME_COM_SSL && ME_UNIX_LIKE
 #include <sys/resource.h>
 
+/*
+    ASan quarantines freed memory, so resident size grows without a leak. Use its live-byte count instead.
+ */
+#if defined(__has_feature)
+    #if __has_feature(address_sanitizer)
+        #define TEST_ASAN 1
+    #endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+    #define TEST_ASAN 1
+#endif
+#if TEST_ASAN
+    #include <sanitizer/allocator_interface.h>
+#endif
+
 /*********************************** Locals ***********************************/
 
 #define WARMUP   10
@@ -20,15 +35,19 @@
 
 /************************************ Code ************************************/
 
-static size_t peakKB(void)
+static size_t memoryKB(void)
 {
+#if TEST_ASAN
+    return __sanitizer_get_current_allocated_bytes() / 1024;
+#else
     struct rusage ru;
 
     getrusage(RUSAGE_SELF, &ru);
-#if MACOSX
+    #if MACOSX
     return (size_t) ru.ru_maxrss / 1024;
-#else
+    #else
     return (size_t) ru.ru_maxrss;
+    #endif
 #endif
 }
 
@@ -68,13 +87,13 @@ static void checkReconnectGrowth(bool (*connectFn)(RSocket *sp, cchar *host), cc
     for (i = 0; i < WARMUP; i++) {
         connectFn(sp, TEST_HOST);
     }
-    before = peakKB();
+    before = memoryKB();
     for (ok = 0, i = 0; i < CYCLES; i++) {
         ok += connectFn(sp, TEST_HOST);
     }
-    after = peakKB();
+    after = memoryKB();
     teqi(ok, CYCLES, "%s: every reconnect completes", label);
-    tinfo("%s: peak RSS %zu KB to %zu KB over %d reconnects", label, before, after, CYCLES);
+    tinfo("%s: memory %zu KB to %zu KB over %d reconnects", label, before, after, CYCLES);
     tlti((int) (after - before), MAX_GROWTH_KB, "%s: reconnecting one socket must not grow memory per connection",
          label);
     rFreeSocket(sp);

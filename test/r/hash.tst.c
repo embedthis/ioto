@@ -205,9 +205,7 @@ static void duplicateNames()
     value = rLookupName(table, "colour");
     tmatch(value, "blue");
 
-    /*
-        Both entries are still reachable by iteration.
-     */
+    //  Both entries are still reachable by iteration.
     count = 0;
     for (np = rGetNextName(table, NULL); np; np = rGetNextName(table, np)) {
         if (smatch(np->name, "colour")) {
@@ -216,9 +214,7 @@ static void duplicateNames()
     }
     teqi(count, 2);
 
-    /*
-        Removing the duplicate uncovers the original rather than deleting both.
-     */
+    //  Removing the duplicate uncovers the original rather than deleting both.
     count = rRemoveName(table, "colour");
     teqi(count, 0);
     teqi(rGetHashLength(table), 1);
@@ -230,9 +226,7 @@ static void duplicateNames()
     np = rAddDuplicateName(table, NULL, "y", 0);
     tnull(np);
 
-    /*
-        Enough duplicates to force the bucket and name arrays to grow.
-     */
+    //  Enough duplicates to force the bucket and name arrays to grow.
     for (count = 0; count < 64; count++) {
         np = rAddDuplicateName(table, "colour", "many", 0);
         tnotnull(np);
@@ -306,9 +300,7 @@ static void incrementNames()
     prior = rIncName(table, "hits", 0);
     teqz(prior, 7);
 
-    /*
-        A negative increment counts down, and a second counter is independent of the first.
-     */
+    //  A negative increment counts down, and a second counter is independent of the first.
     prior = rIncName(table, "down", -3);
     teqz(prior, 0);
     prior = rIncName(table, "down", 0);
@@ -341,9 +333,7 @@ static void cloneHash()
     value = rLookupName(clone, "two");
     tmatch(value, "second");
 
-    /*
-        The values are copies, not shared pointers.
-     */
+    //  The values are copies, not shared pointers.
     ttrue(rLookupName(clone, "one") != rLookupName(table, "one"));
 
     rc = rRemoveName(clone, "one");
@@ -403,9 +393,7 @@ static void hashToString()
     tmatch(text, "one=\"1\"");
     rFreeBuf(buf);
 
-    /*
-        The default separator is a comma, and the trailing separator is trimmed.
-     */
+    //  The default separator is a comma, and the trailing separator is trimmed.
     rAddName(table, "two", "2", 0);
     str = rHashToString(table, NULL);
     tnotnull(str);
@@ -420,9 +408,7 @@ static void hashToString()
     tfalse(sends(str, " | ") != 0);
     rFree(str);
 
-    /*
-        An empty table renders as an empty string, not a stray separator.
-     */
+    //  An empty table renders as an empty string, not a stray separator.
     rFreeHash(table);
     table = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
     str = rHashToString(table, ",");
@@ -451,9 +437,7 @@ static void hashToJson()
     tmatch(json, "{\"name\":\"value\"}");
     rFree(json);
 
-    /*
-        Numbers and booleans are not quoted.
-     */
+    //  Numbers and booleans are not quoted.
     rFreeHash(table);
     table = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
     rAddName(table, "count", "42", 0);
@@ -507,9 +491,7 @@ static void hashToJson()
     tmatch(json, "{\"ws\":\"a\\b\\f\\n\\r\\tb\"}");
     rFree(json);
 
-    /*
-        A control character with no short escape becomes a \u sequence.
-     */
+    //  A control character with no short escape becomes a \u sequence.
     rFreeHash(table);
     table = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
     rAddName(table, "ctrl", "a\001b", 0);
@@ -517,9 +499,7 @@ static void hashToJson()
     tmatch(json, "{\"ctrl\":\"a\\u0001b\"}");
     rFree(json);
 
-    /*
-        Pretty output is indented and newline separated.
-     */
+    //  Pretty output is indented and newline separated.
     rFreeHash(table);
     table = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
     rAddName(table, "name", "value", 0);
@@ -529,9 +509,7 @@ static void hashToJson()
     ttrue(scontains(json, "    \"name\": \"value\"") != 0);
     rFree(json);
 
-    /*
-        An empty table and a null table both render as an empty object.
-     */
+    //  An empty table and a null table both render as an empty object.
     rFreeHash(table);
     table = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
     json = rHashToJson(table, 0);
@@ -543,9 +521,7 @@ static void hashToJson()
     tmatch(json, "{}");
     rFree(json);
 
-    /*
-        rHashToJsonBuf appends to a caller-supplied buffer and refuses a null one.
-     */
+    //  rHashToJsonBuf appends to a caller-supplied buffer and refuses a null one.
     buf = rAllocBuf(256);
     rPutStringToBuf(buf, "prefix:");
     table = rAllocHash(0, R_STATIC_NAME | R_STATIC_VALUE);
@@ -563,8 +539,7 @@ static void hashToJson()
 
 /*
     Growth. The bucket table starts at the first entry of hashSizes and the name array grows by
-    half again, so both only rehash once the table is well past its initial size. Every one of
-    those paths was uncovered: no test had put more than a handful of entries in a table.
+    half again, so both only rehash once the table is well past its initial size.
  */
 static void hashGrowth()
 {

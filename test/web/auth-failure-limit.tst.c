@@ -139,10 +139,67 @@ static void testUnknownUserAndDisabled(void)
     stopTestHost(host);
 }
 
+static int fetchFrom(Url *up, cchar *credentials, int client)
+{
+    char headers[256], *encoded;
+
+    encoded = cryptEncode64(credentials);
+    SFMT(headers, "Authorization: Basic %s\r\nX-Forwarded-For: 10.0.%d.%d\r\n", encoded,
+         client / 250, client % 250 + 1);
+    rFree(encoded);
+    return urlFetch(up, "GET", ENDPOINT "/admin/secret.html", NULL, 0, headers);
+}
+
+/*
+    Rotating through more addresses than the failure table holds evicts each record just before that
+    address fails again. The evicted failures must still count, or no address ever reaches the limit.
+    Loopback has one source address, so 127.0.0.1 is trusted as a proxy and X-Forwarded-For picks each client.
+ */
+static void testRotatingAddresses(void)
+{
+    WebHost *host;
+    Url     *up;
+    int     clients, round, client, status, limited;
+
+    host = startTestHost("{ web: { documents: './site', listen: ['" ENDPOINT "'], proxies: ['127.0.0.1'], "
+                         "limits: { requests: 100000 }, "
+                         "auth: { realm: 'Test Realm', authType: 'basic', requireTlsForBasic: false, "
+                         "maxFailures: 3, failurePeriod: '1min', roles: { user: [], admin: ['user'] }, users: { "
+                         "alice: { password: 'SHA256:11c66702489123a02c7dd0860e47fc4989bb0805ba5835fbbb36f316ec83eb83', "
+                         "role: 'admin' } } }, "
+                         "routes: [ { match: '/admin/', role: 'admin', authType: 'basic' }, {} ] } }");
+    if (!host) {
+        return;
+    }
+    up = urlAlloc(0);
+    clients = ME_WEB_MAX_AUTH_CLIENTS + 1;
+    limited = 0;
+    for (round = 0; round < 4; round++) {
+        for (client = 0; client < clients; client++) {
+            //  Distinct ticks so the oldest record is well defined
+            rSleep(1);
+            status = fetchFrom(up, "alice:wrong", client);
+            if (status == 429) {
+                limited++;
+            } else if (status != 401) {
+                tfail("Unexpected status %d", status);
+            }
+        }
+    }
+    tgti(limited, 0);
+    status = fetchFrom(up, "alice:password", 0);
+    teqi(status, 429, "An address over its limit must not be let in by rotating other addresses");
+    status = fetchFrom(up, "alice:password", clients + 1);
+    teqi(status, 429, "An untracked address shares the failures of evicted records");
+    urlFree(up);
+    stopTestHost(host);
+}
+
 static void fiberMain(void *data)
 {
     testFailureLimit();
     testUnknownUserAndDisabled();
+    testRotatingAddresses();
     rStop();
 }
 

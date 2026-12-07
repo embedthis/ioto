@@ -1,8 +1,7 @@
 /*
     host-config.tst.c - Unit tests for WebHost configuration parsing
 
-    These build hosts from JSON5 configuration strings and inspect the parsed WebHost, covering
-    the route, redirect and diagnostic paths that the shared test/web.json5 does not reach.
+    Builds hosts from JSON5 strings to cover paths the shared test/web.json5 does not reach.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -60,8 +59,10 @@ static void testTimeoutBounds(void)
 
     host = hostFromConfig("{web: {documents: './site', timeouts: {request: 'infinite'}}}");
     if (host) {
-        teqll(host->requestTimeout, (MAXINT64 / TPS) * TPS,
+        teqll(host->requestTimeout, (MAXINT64 / 4 / TPS) * TPS,
              "An infinite timeout is clamped without overflowing");
+        ttrue(host->requestTimeout <= MAXINT64 - rGetTicks(),
+              "An infinite timeout can be added to the current time without overflowing");
         webFreeHost(host);
     }
 
@@ -144,11 +145,11 @@ static void testRouteMatching(void)
     }
     teqi(rGetListLength(host->routes), 4);
 
-    //  Trailing slash - prefix match
+    //  Trailing slash: prefix match
     tfalse(routeAt(host, 0)->exact);
     tmatch(routeAt(host, 0)->handler, "action");
 
-    //  No trailing slash - exact match
+    //  No trailing slash: exact match
     ttrue(routeAt(host, 1)->exact);
 
     //  A bare "/" is an exact match
@@ -193,8 +194,7 @@ static void testRouteFlags(void)
 }
 
 /*
-    A mistyped route key is a security trap - a misspelled 'role' silently leaves a route
-    unauthenticated - so it must be reported and ignored rather than accepted.
+    A misspelled route key such as 'role' would leave a route unauthenticated, so it is reported.
  */
 static void testUnknownRouteKey(void)
 {

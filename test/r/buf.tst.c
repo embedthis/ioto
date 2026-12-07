@@ -567,9 +567,7 @@ static void testAdjustAndBlocks()
     tnotnull(base);
     ttrue(base == rGetBufStart(bp));
 
-    /*
-        Consuming from the front advances start without moving the data.
-     */
+    //  Consuming from the front advances start without moving the data.
     rAdjustBufStart(bp, 3);
     remaining = rGetBufLength(bp);
     teqz(remaining, 7);
@@ -587,16 +585,12 @@ static void testAdjustAndBlocks()
     remaining = rGetBufLength(bp);
     teqz(remaining, 7);
 
-    /*
-        Consuming everything empties the buffer.
-     */
+    //  Consuming everything empties the buffer.
     rAdjustBufStart(bp, 7);
     remaining = rGetBufLength(bp);
     teqz(remaining, 0);
 
-    /*
-        rGetBlockFromBuf copies out and consumes what it copied.
-     */
+    //  rGetBlockFromBuf copies out and consumes what it copied.
     rFlushBuf(bp);
     rPutStringToBuf(bp, "abcdefghij");
     len = rGetBlockFromBuf(bp, out, 4);
@@ -606,9 +600,7 @@ static void testAdjustAndBlocks()
     remaining = rGetBufLength(bp);
     teqz(remaining, 6);
 
-    /*
-        Asking for more than the buffer holds returns only what is there.
-     */
+    //  Asking for more than the buffer holds returns only what is there.
     len = rGetBlockFromBuf(bp, out, sizeof(out));
     teqz(len, 6);
     out[6] = '\0';
@@ -616,9 +608,7 @@ static void testAdjustAndBlocks()
     remaining = rGetBufLength(bp);
     teqz(remaining, 0);
 
-    /*
-        Reading an empty buffer yields nothing rather than an error.
-     */
+    //  Reading an empty buffer yields nothing rather than an error.
     len = rGetBlockFromBuf(bp, out, sizeof(out));
     teqz(len, 0);
 
@@ -637,7 +627,7 @@ static void testAdjustAndBlocks()
 
 /*
     Growth with consumed data in front of it compacts before it copies, and the small guards
-    on the accessors. None of these had been reached.
+    on the accessors.
  */
 static void bufCorners()
 {
@@ -896,10 +886,8 @@ static void bufToStringAndFreeAtCeiling()
 }
 
 /*
-    rBufToStringAndFree used to write the terminator before compacting, so the memmove left the
-    terminator behind and the returned string ran on by exactly the number of bytes the start had
-    been advanced. The web module's Cache-Control builder strips a leading ", " that way and put
-    "no-storere" on the wire (r issue 35).
+    rBufToStringAndFree must compact before terminating, or a buffer whose start was advanced
+    returns a string that runs on past its live bytes.
  */
 static void bufToStringAfterAdjustStart()
 {

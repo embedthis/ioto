@@ -127,6 +127,9 @@
 				CONFIGURATION_BUILD_DIR = ../../../../build/bin;
 				GCC_DYNAMIC_NO_PIC = NO;
 				INSTALL_PATH = /usr/local/bin;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				PRODUCT_NAME = "ioto-blank";
 			};
 			name = release;
@@ -151,6 +154,9 @@
 				GCC_SYMBOLS_PRIVATE_EXTERN = NO;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				LIBRARY_SEARCH_PATHS = (
 					../../../../build/bin,
 					/opt/homebrew/lib,
@@ -166,6 +172,7 @@
 					"-Wformat",
 					"-Wformat-security",
 					"-Wsign-compare",
+					"$(IOTO_AUTO_VAR_INIT)",
 				);
 				OTHER_LDFLAGS = (
 					"-lioto",
@@ -196,6 +203,9 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				GCC_DYNAMIC_NO_PIC = NO;
 				INSTALL_PATH = /usr/local/bin;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				PRODUCT_NAME = "ioto-blank";
 			};
 			name = debug;
@@ -218,6 +228,9 @@
 				GCC_SYMBOLS_PRIVATE_EXTERN = NO;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IOTO_AUTO_VAR_INIT = (
+					"-ftrivial-auto-var-init=zero",
+				);
 				LIBRARY_SEARCH_PATHS = (
 					../../../../build/bin,
 					/opt/homebrew/lib,
@@ -233,6 +246,7 @@
 					"-Wformat",
 					"-Wformat-security",
 					"-Wsign-compare",
+					"$(IOTO_AUTO_VAR_INIT)",
 				);
 				OTHER_LDFLAGS = (
 					"-lioto",

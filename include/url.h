@@ -199,9 +199,8 @@ typedef struct Url {
     char *boundary;                /**< Multipart mime upload file boundary */
 
     /*
-        TLS settings are owned here and applied to every connection this object makes. The
-        socket is replaced whenever the scheme, host or port changes, so settings held only on
-        the socket would silently revert to the defaults after the first reconnect.
+        TLS settings are held here and applied to each new connection, since the socket is replaced
+        whenever the scheme, host or port changes.
      */
     char *caFile;                  /**< Certificate authority bundle to verify the peer against */
     char *keyFile;                 /**< Private key for the client certificate */
@@ -490,7 +489,8 @@ PUBLIC int urlGetStatus(Url *up);
 /**
     Parse a URL into its constituent components in the Url structure.
     @description This will parse URLs or URL portions. It will use default values for missing components. A URL with a
-       scheme must have a host: 'http://' and 'http:///path' fail. If passed 'a-string', it wll interpret this
+       scheme must have a host: 'http://' and 'http:///path' fail. The scheme is case-insensitive and stored in
+       lower case. Only http, https, ws and wss are accepted; any other scheme fails. If passed 'a-string', it wll interpret this
        as the path portion and use 'http' as the scheme and 'localhost' as the host. If passed ':4100/' it will
        interpret this as the path portion and use 'http' as the scheme and 'localhost' as the host and port 4100. This
        should not be manually called while a URL request is in progress as it will invalidate the current request.
@@ -705,7 +705,9 @@ PUBLIC int urlStart(Url *up, cchar *method, cchar *url);
     Upload files in a multipart/form-data request.
     @description This constructs and writes the HTTP request headers for a multipart/form-data request.
         Use this routine instead of urlWriteHeaders to write headers.
-        Use urlStart to initiate the request before calling urlUpload.
+        Use urlStart to initiate the request before calling urlUpload. The multipart boundary is a random
+        identifier from cryptID, so uploaded content cannot predict it. The upload fails if no random identifier
+        can be obtained.
     @param up URL object for the request
     @param files List of filenames to upload. May be NULL if no files.
     @param forms Hash of key/value form values to add to the request. May be NULL if no form data.

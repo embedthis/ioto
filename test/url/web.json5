@@ -87,7 +87,8 @@
             { match: '/admin/', authType: 'digest', role: 'admin', handler: 'file' },
 
             //  Trailing "/" matches prefix only
-            { match: '/test/', handler: 'action', methods: ['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'PATCH'] },
+            { match: '/test/ws', handler: 'action', webSockets: true },
+            { match: '/test/', handler: 'action', upload: true, methods: ['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'PATCH'] },
             { match: '/upload/', methods: ['DELETE', 'GET', 'PUT'] },
             { match: '/trace/', methods: ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'TRACE'], trim: '/trace' },
             { match: '/stream/', trim: '/stream', stream: true, handler: 'action' },

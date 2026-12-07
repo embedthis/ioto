@@ -2,12 +2,8 @@
 #
 #   ci-pins.tst.sh - CI runs only third-party code it has named exactly
 #
-#   The workflow runs actions, Bun and TestMe with the job's token, and their results are the
-#   release-gate evidence. A mutable tag, "latest" or an unversioned install runs whatever the
-#   publisher serves on the day. Every action must be pinned to a full commit SHA, Bun and every
-#   package installed at an exact version, and the token limited to reading the repository.
-#
-#   .github/ is not staged into the source distribution, so in a customer's tree this skips.
+#   Every action must be pinned to a full commit SHA, Bun and every package installed at an exact
+#   version, and the token limited to reading the repository. Skips where .github/ is absent.
 #
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -28,7 +24,7 @@ fi
 for wf in "${workflows[@]}" ; do
     name="${wf#"$ROOT"/}"
 
-    #   uses: owner/repo[/path]@<40 hex> - local actions (./path) carry no reference
+    #   uses: owner/repo[/path]@<40 hex>; local actions (./path) carry no reference
     while IFS= read -r line ; do
         ref=$(echo "$line" | sed -E 's/^[^:]*:[[:space:]]*uses:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]*$//')
         case "$ref" in

@@ -64,6 +64,8 @@ CONFIGS="doc/web.json5 $(ls apps/*/web.json5 samples/*/web.json5 2>/dev/null)"
 check doc/web.json5 "request:[[:space:]]*'infinite'" "request timeout is infinite"
 check doc/web.json5 "CrossOrigin" "models a CrossOrigin header that no code reads (origin=* credentials=yes)"
 for f in $CONFIGS ; do
+    check "$f" "'TLS_(RSA_WITH|ECDH_(RSA|ECDSA)_WITH|DHE_[A-Z]+_WITH)_[A-Z0-9_]+'|'TLS_[A-Z0-9_]*_CBC_[A-Z0-9_]+'" \
+        "lists TLS suites without forward secrecy or with CBC, re-enabling what the runtime default removed"
     [ -f "$f" ] || continue
     check "$f" "show:[[:space:]]*'[^']*[hH]" "enables header dumping, which logs Authorization and Cookie"
     if listeners "$f" | grep -qE '^https?://(:|0\.0\.0\.0|\[::\])' ; then

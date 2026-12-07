@@ -8,8 +8,7 @@
 #       tm connect          # one test
 #
 #   This target is for hand-checking the client against a real TLS broker, which needs a device
-#   credential. Supply one from the environment; there are no defaults, and nothing is committed
-#   here. A credential belongs to whoever is running the probe, not to the repository.
+#   credential. Supply one from the environment; there are no defaults.
 #
 #       MQTT_HOST=xxxxxxxx-ats.iot.<region>.amazonaws.com \
 #       MQTT_CA=/path/to/AmazonRootCA1.pem \

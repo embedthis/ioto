@@ -12,7 +12,7 @@ static void testParseNumbers()
 {
     Json *obj;
 
-    // Numbers are stored verbatim and convert through both accessors (issue 30)
+    // Numbers are stored verbatim and convert through both accessors
     obj = parse("{ a: 1e5, b: 1.2E-3, c: -5.2e+2, d: 0x10, e: 2.5e3, f: 1.5, g: -2, h: 9007199254740993 }");
     ttrue(obj != 0);
     checkValue(obj, "a", "1e5");
@@ -71,7 +71,7 @@ static void testParseStrings()
     jsonFree(obj);
 
     /*
-        A \u escape decodes to UTF-8 for every code point, not just the ASCII range (issue 29).
+        A \u escape decodes to UTF-8 for every code point, not just the ASCII range.
         Two-byte, three-byte and a surrogate pair, in a value, in a key, and in the middle of
         other text, since the decoder shifts the string in place.
      */
@@ -104,7 +104,8 @@ static void testParseStrings()
     // Invalid escape sequence
     ttrue(!quiet("{ \"value\": \"\\q\" }"));
 
-    // An embedded NUL (\u0000) is not supported: the tree is NUL-terminated text
+    // An embedded NUL (\u0000) is refused: the tree is NUL-terminated text
+    ttrue(!quiet("{ \"value\": \"a\\u0000b\" }"));
 }
 
 static void testParseStructure()
@@ -123,7 +124,7 @@ static void testParseStructure()
     checkJson(obj, "[1,2,3]", 0);
     jsonFree(obj);
 
-    // An empty key parses and serializes, but no path can address it: the empty term is rejected (issue 25)
+    // An empty key parses and serializes, but no path can address it: the empty term is rejected
     obj = parse("{ \"\": 42 }");
     ttrue(obj != 0);
     checkJson(obj, "{'':42}", 0);
@@ -142,7 +143,7 @@ static void testParseStructure()
     ttrue(scontains(error, "JSON Parse Error"));
     rFree(error);
 
-    // A colon with no value before the comma is an error in both modes, as it is before a brace (issue 31)
+    // A colon with no value before the comma is an error in both modes, as it is before a brace
     obj = jsonParseString("{'a':,}", &error, 0);
     ttrue(obj == 0);
     ttrue(scontains(error, "Missing property value"));
@@ -188,7 +189,7 @@ static void testApiEdgeCases()
     rFree(s);
     jsonFree(obj);
 
-    // jsonSet on an array with an index beyond its length fills the gap with nulls (issue 17)
+    // jsonSet on an array with an index beyond its length fills the gap with nulls
     obj = parse("[]");
     rc = jsonSet(obj, 0, "[2]", "value", 0);
     ttrue(rc > 0);

@@ -1,13 +1,8 @@
 /*
     timeout-408.tst.c - A request that times out is answered, an idle connection is not
 
-    408 was in the status table and emitted nowhere: every timeout path closed the connection
-    without writing a response, so a client could not tell "you were too slow" from a crash or a
-    dropped link.
-
-    The shared server cannot test this - its web.json5 sets a 60 second parse budget, longer than
-    a test may wait - so these run against an in-process host with a one second budget, on a port
-    inside the 4850-4899 range reserved for that.
+    Runs against an in-process host with a one second parse budget, as the shared server's budget is
+    longer than a test may wait.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -35,7 +30,7 @@ static cchar *CONFIG =
 
 /*
     Headers that never complete. The request has begun, so the server owes the client a status:
-    RFC 9110 section 15.5.9. Before the fix this closed silently and the client read nothing.
+    RFC 9110 section 15.5.9.
  */
 static void testPartialHeadersAreAnswered(void)
 {

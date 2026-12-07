@@ -1,0 +1,22 @@
+{
+    inherit: ['compiler', 'environment'],
+    environment: {
+        default: {
+            PATH: '../../build/bin:../../bin:${PATH}',
+            TM_HTTP: 'http://localhost:4500',
+            TM_HTTPS: 'https://localhost:4501',
+        },
+    },
+    execution: {
+        workers: 1,
+        parallel: false,
+        timeout: 300,
+    },
+    services: {
+        skip: '../utils/skip-windows.sh',
+        prep: './prep.sh',
+        setup: '../utils/agent-setup.sh',
+        cleanup: '../utils/agent-cleanup.sh',
+        healthcheck: { url: 'http://localhost:4500/index.html' },
+    },
+}

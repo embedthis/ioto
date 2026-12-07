@@ -22,6 +22,7 @@ cat > "$CONFIG" <<EOF
         listen: [ 'http://127.0.0.1:${PORT}' ],
         limits: {
             connections: '100',
+            connectionsPerClient: 0,
         },
         timeouts: {
             parse: '60 secs',

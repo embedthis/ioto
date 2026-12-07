@@ -50,10 +50,8 @@ PUBLIC bool setup(char **HTTP, char **HTTPS)
 }
 
 /*
-    In-process host helpers for tests that need a configuration the shared server does not have:
-    a small limit, an endpoint form, client certificate verification. The host is driven by the
-    url client from the same process; both run on fibers under the one event loop. Use a port in
-    the 4850-4899 range so the shared server and other tests are untouched.
+    In-process host helpers for tests that need a configuration the shared server does not have.
+    Use a port in the 4850-4899 range so the shared server and other tests are untouched.
  */
 
 /*

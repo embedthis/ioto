@@ -1,10 +1,8 @@
 /*
-    path-control-chars.tst.c - Control characters in the decoded request path (web issue 13)
+    path-control-chars.tst.c - Control characters in the decoded request path
 
-    The encoded URL is allow-listed, so a control byte can only arrive percent-encoded and
-    appears once the path is decoded. A newline there splits every log line that names the
-    request, which lets an unauthenticated request forge a log record. Any control byte in the
-    decoded path must be refused, while ordinary percent-encoding still decodes and serves.
+    Any control byte in the decoded path must be refused (a newline would forge log records), while
+    ordinary percent-encoding still decodes and serves.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -20,8 +18,7 @@ static char *HTTP;
 /************************************ Code ************************************/
 
 /*
-    Send the encoded target verbatim. The URL client may reject a control escape before the
-    server's 400 response is observable, so it cannot distinguish the fixed and unfixed server.
+    Send the encoded target verbatim, since the URL client may reject a control escape itself.
  */
 static int pathProbe(cchar *encodedPath)
 {
@@ -54,7 +51,7 @@ static void testLegitimateEncodingStillDecodes(void)
 #if ME_WIN_LIKE
     /*
         The server opens documents through the ANSI file APIs, so the decoded UTF-8 bytes are read
-        in the machine's code page and a non-ASCII name is not found. See web issue 41.
+        in the machine's code page and a non-ASCII name is not found.
      */
     tinfo("Skipped: Non-ASCII document names are unsupported on this platform");
 #else

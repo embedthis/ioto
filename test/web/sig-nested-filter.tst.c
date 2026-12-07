@@ -104,7 +104,6 @@ static void testNonObject(void)
 static void testRepeatedName(void)
 {
     WebHost *host;
-    char    response[1024];
     int     status;
 
     host = startTestHost("{ web: { documents: './site', listen: ['" ENDPOINT "'], "
@@ -113,14 +112,13 @@ static void testRepeatedName(void)
     if (!host) {
         return;
     }
+    //  A repeated member name is refused before validation, so no occurrence can slip past the filter
     status = post("{\"address\":{\"street\":\"a\"},\"address\":{\"bogus\":1}}", NULL, 0);
-    teqi(status, 400, "Strict mode refuses an undeclared field in a repeated object");
+    teqi(status, 400, "A repeated object name is refused");
     status = post("{\"items\":[{\"name\":\"a\"}],\"items\":[{\"bogus\":1}]}", NULL, 0);
-    teqi(status, 400, "Strict mode refuses an undeclared field in a repeated array");
-    status = post("{\"address\":{\"street\":\"a\"},\"address\":{\"street\":\"b\",\"level\":\"top\"}}",
-                  response, sizeof(response));
-    teqi(status, 200, "A repeated object is accepted");
-    tfalse(scontains(response, "level"), "A role-gated field in a repeated object is removed");
+    teqi(status, 400, "A repeated array name is refused");
+    status = post("{\"address\":{\"street\":\"a\"},\"address\":{\"street\":\"b\",\"level\":\"top\"}}", NULL, 0);
+    teqi(status, 400, "A repeated object with only declared fields is refused");
     stopTestHost(host);
 }
 
@@ -138,11 +136,11 @@ static void testLinearFilter(void)
     if (!host) {
         return;
     }
-    //  Each pair is 17 bytes, so 5900 pairs fit the 100K body limit
-    buf = rAllocBuf(5900 * 17 + 16);
-    rPutCharToBuf(buf, '{');
-    for (i = 0; i < 5900; i++) {
-        rPutToBuf(buf, "%s\"name\":\"a\",\"_\":1", i ? "," : "");
+    //  Member names are unique (repeats are refused). Each hidden pair is at most 11 bytes, so 8000 fit the 100K limit
+    buf = rAllocBuf(8000 * 11 + 32);
+    rPutStringToBuf(buf, "{\"name\":\"a\"");
+    for (i = 0; i < 8000; i++) {
+        rPutToBuf(buf, ",\"_%d\":1", i);
     }
     rPutCharToBuf(buf, '}');
     start = rGetTicks();

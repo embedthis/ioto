@@ -4,9 +4,8 @@
     redirects.tst.c covers per-route redirection. This covers the host level redirect table,
     which is applied before routing and matches on scheme, host, port, path, query and hash.
 
-    The shared test server does not configure "web.redirect" -- its section is disabled -- and
-    enabling it would change behaviour for every other test. So each case here starts its own
-    host in process on its own port. Ports 4290-4292 are used by this test alone.
+    Each case starts its own in-process host so the shared server is unaffected. Ports 4290-4292 are
+    used by this test alone.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -37,7 +36,7 @@
     "  {from: '/q?x=1', to: '/query-target'}"                              \
     " ]}}"
 
-//  A single unparseable "from" -- the port is out of range -- poisons every request
+//  A single unparseable "from" (port out of range) poisons every request
 #define CONFIG_BAD                                                         \
     "{web: {documents: './site', routes: [{}], listen: ['http://127.0.0.1:4291'],"       \
     " redirect: [{from: 'http://127.0.0.1:99999/x', to: '/nowhere'}]}}"
@@ -132,9 +131,8 @@ static void testPathMatch(void)
 }
 
 /*
-    With no canonical "web.name" the redirect authority comes from the listening endpoint, not
-    from whatever address the socket reports. This host listens on 127.0.0.1, which the socket
-    layer would otherwise render as "localhost".
+    With no canonical "web.name" a path target is sent as a relative reference, so the client keeps
+    the scheme, host and port it used rather than the server's own view of them.
  */
 static void testRedirectAuthority(void)
 {
@@ -142,7 +140,7 @@ static void testRedirectAuthority(void)
 
     checkRequest(PORT_MATCH, "/old", &location, 302);
     tnotnull(location);
-    ttrue(sstarts(location, "http://127.0.0.1:4290/"));
+    tmatch(location, "/new");
     rFree(location);
 }
 
@@ -228,7 +226,7 @@ static void testCatchAll(void)
 }
 
 /*
-    A "from" that cannot be parsed - here an out of range port - must produce an error response
+    A "from" that cannot be parsed (an out of range port) must produce an error response
     rather than being silently skipped or matching everything.
  */
 static void testUnparseableFrom(void)

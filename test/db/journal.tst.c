@@ -190,6 +190,54 @@ static void testJournalReplay()
     rFree(dropId);
 }
 
+/*
+    An item whose serialized length is exactly DB_MAX_ITEM is journalled with a block length of
+    DB_MAX_ITEM + 1 including the trailing null. The replay must accept it.
+ */
+static void testMaxSizeItemReplays()
+{
+    Db      *db;
+    CDbItem *item;
+    char    *jnl, *id, *message;
+    size_t  jnlLen, base;
+
+    db = dbOpen(DBPATH, "./schema.json", DB_OPEN_RESET);
+    tnotnull(db);
+
+    item = dbCreate(db, "Event", DB_PROPS(
+        "message", "x",
+        "source", "test",
+        "severity", "info",
+        "subject", "max"
+    ), NULL);
+    tnotnull(item);
+    id = sclone(dbField(item, "id"));
+    base = slen(dbString(item, 0));
+
+    message = rAlloc(DB_MAX_ITEM - base + 2);
+    memset(message, 'm', DB_MAX_ITEM - base + 1);
+    message[DB_MAX_ITEM - base + 1] = '\0';
+    item = dbUpdate(db, "Event", DB_PROPS("id", id, "message", message), NULL);
+    tnotnull(item);
+    teqll((int64) slen(dbString(item, 0)), DB_MAX_ITEM);
+
+    jnl = rReadFile(JNLPATH, &jnlLen);
+    tnotnull(jnl);
+    dbClose(db);
+    unlink(DBPATH);
+    rWriteFile(JNLPATH, jnl, jnlLen, 0600);
+    rFree(jnl);
+
+    db = dbOpen(DBPATH, "./schema.json", 0);
+    tnotnull(db);
+    item = dbGet(db, "Event", DB_PROPS("id", id), NULL);
+    tnotnull(item);
+    teqll((int64) slen(dbField(item, "message")), (int64) (DB_MAX_ITEM - base + 1));
+    dbClose(db);
+    rFree(message);
+    rFree(id);
+}
+
 static int replayCommits;
 
 static void onReplayCommit(void *arg, Db *db, DbModel *model, DbItem *item, DbParams *params,
@@ -305,7 +353,7 @@ static void testOversizedJournalBlock()
     dbReset("./db/journal-oversize.db");
     fp = openJournal("./db/journal-oversize.db.jnl", DB_VERSION);
     putLength(fp, 64);
-    putLength(fp, DB_MAX_ITEM + 1);
+    putLength(fp, DB_MAX_ITEM + 2);
     fclose(fp);
     size = rGetFileSize("./db/journal-oversize.db.jnl");
 
@@ -365,6 +413,33 @@ static void testOversizedJournalRecord()
     item = dbGet(db, "User", DB_PROPS("id", "r3"), NULL);
     tnotnull(item);
     dbClose(db);
+}
+
+/*
+    A block whose last byte is not its null terminator is corruption. Read as a string, it would
+    run into the next block or past the replay buffer. The open must fail and keep the journal.
+ */
+static void testUnterminatedJournalBlock()
+{
+    Db    *db;
+    FILE  *fp;
+    cchar *value;
+    int64 size;
+
+    value = "{sk:'user#u1',id:'u1',username:'unterm',email:'u@test.com',role:'user',_type:'User'}";
+    dbReset("./db/journal-unterm.db");
+    fp = openJournal("./db/journal-unterm.db.jnl", DB_VERSION);
+    putLength(fp, (uint32) (6 + 5 + slen(value) + 1));
+    putLength(fp, 6);
+    fwrite("create", 6, 1, fp);
+    putBlock(fp, "User");
+    putBlock(fp, value);
+    fclose(fp);
+    size = rGetFileSize("./db/journal-unterm.db.jnl");
+
+    db = dbOpen("./db/journal-unterm.db", "./schema.json", 0);
+    tnull(db);
+    teqll(rGetFileSize("./db/journal-unterm.db.jnl"), size);
 }
 
 /*
@@ -497,11 +572,13 @@ int main(void)
     rSetLog("stdout:all,!debug,!trace:all,!mbedtls", 0, 1);
 
     testJournalReplay();
+    testMaxSizeItemReplays();
     testReplayBypassesCommit();
     testBadJournalVersion();
     testTruncatedJournal();
     testOversizedJournalBlock();
     testOversizedJournalRecord();
+    testUnterminatedJournalBlock();
     testUnparsableJournalRecord();
     testEmptyJournalRecord();
     testUnknownJournalCommand();

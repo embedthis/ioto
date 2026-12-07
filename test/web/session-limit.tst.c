@@ -173,11 +173,61 @@ static void testSessionLimit(void)
     stopTestHost(host);
 }
 
+/*
+    One account logging in repeatedly without a cookie must not fill the table: its least recently
+    used sessions are evicted at web.limits.userSessions, so other users can still log in.
+ */
+static void testUserSessionShare(void)
+{
+    WebHost *host;
+    char    first[256], cookie[256], last[256];
+    int     i, refused, status;
+
+    host = startTestHost("{ web: { documents: './site', listen: ['http://:4858'], "
+                         "limits: { sessions: 4, userSessions: 2 }, "
+                         "auth: { roles: { public: [], user: ['view'], admin: ['user'] } }, "
+                         "routes: [ { match: '/test/session/', handler: 'action' }, {} ] } }");
+    if (!host) {
+        return;
+    }
+    refused = 0;
+    *first = *last = '\0';
+    for (i = 0; i < 10; i++) {
+        //  Recency is kept in ticks, so space the logins to make least recently used unambiguous
+        rSleep(2);
+        status = get("/test/session/login?user=guest&role=user", NULL, cookie, sizeof(cookie));
+        if (status != 200) {
+            refused++;
+            continue;
+        }
+        if (i == 0) {
+            scopy(first, sizeof(first), cookie);
+        }
+        scopy(last, sizeof(last), cookie);
+    }
+    teqi(refused, 0, "Repeated logins by one account must not be refused");
+    if (!schr(first, '=') || !schr(last, '=')) {
+        tfail("Login did not set a session cookie");
+        stopTestHost(host);
+        return;
+    }
+    teqi(rGetHashLength(host->sessions), 2, "One account holds at most web.limits.userSessions");
+
+    status = get("/test/session/login?user=root&role=admin", NULL, cookie, sizeof(cookie));
+    teqi(status, 200, "Another user can log in after one account logged in repeatedly");
+
+    tnotnull(rLookupName(host->sessions, schr(last, '=') + 1), "The newest session of the account is kept");
+    tnull(rLookupName(host->sessions, schr(first, '=') + 1), "The least recently used session is evicted");
+
+    stopTestHost(host);
+}
+
 static void fiberMain(void *arg)
 {
     if (setup(NULL, NULL)) {
         testSessionInsertFailureCleanup();
         testSessionLimit();
+        testUserSessionShare();
     }
     rStop();
 }

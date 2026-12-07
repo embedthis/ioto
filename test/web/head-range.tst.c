@@ -1,11 +1,8 @@
 /*
     head-range.tst.c - A HEAD response ends at the header terminator
 
-    A multi-range request is framed chunked (txLen = -1). On HEAD the file handler skips the body
-    but still finalizes, and the finalizing write carries no data, so it slipped past the body
-    suppression in webWrite and emitted the terminating chunk - five bytes after the blank line
-    that ends the response. A conforming proxy stops reading at that blank line and reads those
-    bytes as the start of the next response, misaligning every later response on the connection.
+    A multi-range HEAD must not emit the terminating chunk, or a proxy reads it as the start of the
+    next response.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

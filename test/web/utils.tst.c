@@ -290,7 +290,7 @@ static void testWebParseUrl()
 
     /*
         A reference with no leading "/" and no scheme is read as an authority, not as a relative
-        path - "index.html" parses as a host. Callers must pass an absolute path.
+        path: "index.html" parses as a host.
      */
     buf = webParseUrl("index.html", &scheme, &host, &port, &path, &query, &hash);
     tnotnull(buf);
@@ -356,8 +356,7 @@ static void testWebParseUrlBadPortClearsOutParams(void)
 
 /*
     RFC 3986 makes "+" a literal in a path; the plus-means-space rule belongs only to query
-    strings and form bodies. Decoding a path with the form rule would alias "/a+b" and "/a%20b"
-    onto one file and evade any policy keyed on the literal path.
+    strings and form bodies, so "/a+b" and "/a%20b" must not alias.
  */
 static void testWebDecodePath()
 {

@@ -33,8 +33,8 @@ else
     PID=$!
     #
     #   Wait for the server to answer before returning, so tests cannot race the startup.
-    #   Report the port as the cause if it never comes up -- an orphaned server from an
-    #   interrupted run holds the port and makes the bind fail silently.
+    #   Report the port as the cause if it never comes up: an orphaned server from an
+    #   interrupted run may hold it.
     #
     for i in $(seq 1 50); do
         if probe; then

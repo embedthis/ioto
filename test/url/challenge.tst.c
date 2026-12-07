@@ -1,9 +1,8 @@
 /*
     challenge.tst.c - Unit tests for parsing WWW-Authenticate challenges
 
-    These tests drive urlParseAuthChallenge with challenges a hostile or non-conforming server
-    could return. The test web server only ever issues well formed challenges, so the rejection
-    paths are unreachable through a live request.
+    Drives urlParseAuthChallenge directly with hostile or non-conforming challenges that the test web
+    server never issues.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -23,9 +22,8 @@ static char    *HTTPS;
 
 /*
     Install a synthetic WWW-Authenticate response header.
-    Rx headers are held tokenized as "key\0 value\0\0" -- the form left behind by parsing
-    "key: value\r\n" in-situ. setChallenge asserts the layout via urlGetHeader so a change to the
-    representation fails here rather than in the challenge tests below.
+    Rx headers are held tokenized as "key\0 value\0\0", the form left by parsing "key: value\r\n" in-situ.
+    The layout is asserted via urlGetHeader so a representation change fails here, not in the tests below.
  */
 static void setChallenge(Url *up, cchar *challenge)
 {
@@ -167,7 +165,7 @@ static void testDigestAuthIntQop()
 
 /*
     RFC 7616 section 3.4 makes qop a list of alternatives from which the client must choose one.
-    A list offering "auth" alongside "auth-int" -- what Apache sends when AuthDigestQop names both --
+    A list offering "auth" alongside "auth-int" (as Apache sends when AuthDigestQop names both)
     must select "auth", and the chosen value alone goes into the Authorization header.
  */
 static void testDigestQopList()
@@ -307,6 +305,31 @@ static void testDigestEscapedValues()
     urlFree(up);
 }
 
+/*
+    A refused Digest challenge must leave no state behind: the next request on the handle must not answer it
+ */
+static void testRefusedChallengeNotAnswered()
+{
+    Url   *up;
+    cchar *refused[] = {
+        "Digest realm=\"r\", nonce=\"abc\", qop=\"auth\", algorithm=SHA-512",
+        "Digest realm=\"r\", nonce=\"abc\", qop=\"auth-int\"",
+        "Digest realm=\"r\", nonce=\"abc\"",
+        NULL
+    };
+    int   i;
+
+    for (i = 0; refused[i]; i++) {
+        up = allocChallenged(refused[i]);
+        ttrue(!urlParseAuthChallenge(up));
+        ttrue(up->realm == NULL);
+        ttrue(up->nonce == NULL);
+        ttrue(up->qop == NULL);
+        ttrue(up->algorithm == NULL);
+        urlFree(up);
+    }
+}
+
 static void fiberMain(void *data)
 {
     if (setup(&HTTP, &HTTPS)) {
@@ -326,6 +349,7 @@ static void fiberMain(void *data)
         testDigestEscapedValues();
         testDigestNoQop();
         testDigestWithQuery();
+        testRefusedChallengeNotAnswered();
     }
     rFree(HTTP);
     rFree(HTTPS);

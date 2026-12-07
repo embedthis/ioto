@@ -1,17 +1,8 @@
 /*
     chunk-framing.tst.c - Chunk-size line validation
 
-    RFC 9112 7.1 defines chunk-size as 1*HEXDIG and bounds neither the digit count nor leading
-    zeros, so a padded chunk-size line is legal and any conforming front-end forwards it intact.
-
-    Two defects lived here. A line longer than the 32-byte read buffer was truncated, mis-parsed
-    and the body silently dropped while the response was still 200 - so a proxy and this server
-    disagreed about where the request ended, which is a request-smuggling primitive. Separately an
-    out-of-range size such as FFFFFFFFFFFFFFFFFF was accepted rather than refused, and the
-    connection then stalled waiting for a body that could never arrive.
-
-    These run over raw sockets: the point is the framing on the wire, not what a client library
-    would let us express.
+    RFC 9112 7.1 bounds neither the digit count nor leading zeros of chunk-size, so a padded line is
+    legal and must deliver the body. An out-of-range size must be refused, not stall the connection.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -47,8 +38,7 @@ static int chunkProbe(cchar *sizeLine, bool *sawBody)
 }
 
 /*
-    Legal chunk-size forms must deliver the body. The padded lines are the regression: they used
-    to return 200 with the body silently discarded.
+    Legal chunk-size forms, including padded lines, must deliver the body.
  */
 static void testLegalChunkSizesDeliverBody(void)
 {
@@ -64,7 +54,7 @@ static void testLegalChunkSizesDeliverBody(void)
     teqi(status, 200);
     ttrue(sawBody, "Leading zeros are legal and must deliver the body");
 
-    //  31 zeros then '5' - 32 characters, the old buffer size exactly
+    //  31 zeros then '5': 32 characters
     memset(line, '0', 31);
     line[31] = '5';
     line[32] = '\0';
@@ -108,7 +98,7 @@ static void testMalformedChunkSizesRefused(void)
     status = chunkProbe("zz", &sawBody);
     teqi(status, 400, "A non-hex chunk-size must be refused");
 
-    //  Longer than the read buffer - must be refused rather than truncated and mis-parsed
+    //  Longer than the read buffer: must be refused rather than truncated and mis-parsed
     memset(line, '0', 200);
     line[200] = '5';
     line[201] = '\0';

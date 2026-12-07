@@ -1,9 +1,8 @@
 /*
     null.tst.c - The null tolerance contract
 
-    CLAUDE.md states that "most functions are null tolerant". Most is not a specification, so
-    this file asserts tolerance for the functions that have it and names the ones that do not in
-    the exceptions table at the end.
+    Most functions are null tolerant. This file asserts tolerance for the functions that have it
+    and names the ones that do not in the exceptions table at the end.
 
     Nothing here calls a function known to dereference a null. A null tolerance failure kills the
     process rather than failing an assertion, taking the whole suite with it, so a candidate is
@@ -120,9 +119,7 @@ static void nullCompares()
     match = smatchsec(NULL, "a");
     tfalse(match);
 
-    /*
-        scaselessmatch follows scaselesscmp, so it agrees with smatch on two absent strings.
-     */
+    //  scaselessmatch follows scaselesscmp, so it agrees with smatch on two absent strings.
     match = scaselessmatch(NULL, NULL);
     ttrue(match);
     match = scaselessmatch(NULL, "a");
@@ -236,9 +233,7 @@ static void nullCopies()
     len = scopy(buf, 0, "abc");
     teqz(len, R_ERR_BAD_ARGS);
 
-    /*
-        A null source copies nothing but still terminates the destination.
-     */
+    //  A null source copies nothing but still terminates the destination.
     scopy(buf, sizeof(buf), "x");
     len = scopy(buf, sizeof(buf), NULL);
     teqz(len, 0);
@@ -282,15 +277,11 @@ static void nullMutators()
     cp = sptok(NULL, NULL, NULL);
     tnull(cp);
 
-    /*
-        ssplit returns an empty string rather than null, so the caller can keep splitting.
-     */
+    //  ssplit returns an empty string rather than null, so the caller can keep splitting.
     cp = ssplit(NULL, ",", NULL);
     tmatch(cp, "");
 
-    /*
-        szero walks to the terminator, so a null pointer is simply no work.
-     */
+    //  szero walks to the terminator, so a null pointer is simply no work.
     szero(NULL);
 
     cp = ssub(NULL, 0, 3);
@@ -310,7 +301,7 @@ static void nullMutators()
 
 
 /*
-    Formatting. A null format is treated as "%s" and a null %s argument prints "null" rather
+    Formatting. A null format yields an empty string and a null %s argument prints "null" rather
     than dereferencing.
  */
 static void nullFormats()
@@ -320,7 +311,7 @@ static void nullFormats()
     group("format");
 
     cp = sfmt(NULL);
-    tnotnull(cp);
+    tmatch(cp, "");
     rFree(cp);
 
     cp = sfmt("%s", (char*) NULL);
@@ -409,9 +400,7 @@ static void nullBuffers()
     len = rPutStringToBuf(NULL, "abc");
     ttrue(len < 0);
 
-    /*
-        A null string is nothing to append, not an error.
-     */
+    //  A null string is nothing to append, not an error.
     bp = rAllocBuf(64);
     len = rPutStringToBuf(bp, NULL);
     teqz(len, 0);
@@ -485,9 +474,7 @@ static void nullLists()
     lp = rSortList(NULL, NULL, NULL);
     tnull(lp);
 
-    /*
-        A null list renders as an empty string rather than a null one.
-     */
+    //  A null list renders as an empty string rather than a null one.
     sp = rListToString(NULL, ",");
     tmatch(sp, "");
     rFree(sp);
@@ -550,9 +537,7 @@ static void nullHashes()
     hp = rCloneHash(NULL);
     tnull(hp);
 
-    /*
-        The serializers treat an absent hash as an empty one.
-     */
+    //  The serializers treat an absent hash as an empty one.
     sp = rHashToJson(NULL, 0);
     tmatch(sp, "{}");
     rFree(sp);
@@ -615,9 +600,7 @@ static void nullFrees()
     rFreeHash(NULL);
     rFreeSocket(NULL);
 
-    /*
-        Reaching here without a crash is the assertion.
-     */
+    //  Reaching here without a crash is the assertion.
     ttrue(1);
 }
 
@@ -656,7 +639,7 @@ int main(void)
 }
 
 /*
-    Exceptions - public functions that are NOT null tolerant. Each dereferences its argument
+    Exceptions: public functions that are NOT null tolerant. Each dereferences its argument
     with no guard, so none is called above.
 
     sfmtbuf(buf, ...)       - asserts buf and fmt, then formats through them regardless

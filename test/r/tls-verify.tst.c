@@ -3,7 +3,7 @@
 
     The peer verification callback must fail closed. It starts from the verdict the TLS stack
     supplies and may only relax it for errors the configuration explicitly waives. Any other
-    error - expired, not-yet-valid, revoked, bad signature, hostname mismatch, chain too long -
+    error (expired, not-yet-valid, revoked, bad signature, hostname mismatch, chain too long)
     must abort the handshake.
 
     Each case stands up a local TLS listener presenting one certificate and connects a client
@@ -42,12 +42,8 @@ static int      accepted;
     Server side. The handshake may legitimately fail here when the client rejects the
     certificate, so nothing is asserted about the outcome.
 
-    This must NOT resume the main fiber. It used to, and the resume was queued rather than
-    immediate, so it landed while the main fiber was inside the *next* case's rConnectSocket and
-    woke it early. Every case that followed an accepted one then failed with "Cannot connect
-    socket" instead of a verification verdict - which the assertions could not tell apart,
-    because they only checked that some reason had been recorded. The server fiber is drained by
-    the settle in runCase instead.
+    This must NOT resume the main fiber: the queued resume would wake the next case's
+    rConnectSocket early. runCase drains the server fiber instead.
  */
 static void acceptFn(void *arg, RSocket *sp)
 {
@@ -130,9 +126,8 @@ static void stopServer(void)
     Run one case: present "name" and report whether the client accepted it.
     Returns -1 when the certificate is unavailable so the caller can skip.
 
-    "reason" is a fragment that the rejection message must contain, and it is the point of this
-    harness: a handshake that fails for a transport reason is indistinguishable from one the
-    verifier refused unless the reason is checked. Pass NULL for a case expected to succeed.
+    "reason" is a fragment the rejection message must contain, so a transport failure is not
+    mistaken for a verifier refusal. Pass NULL for a case expected to succeed.
  */
 static int runCase(cchar *name, int verifyIssuer, cchar *revokeFile, cchar *reason)
 {
@@ -201,10 +196,7 @@ static void testChainTooDeepRejected(void)
     }
 }
 
-/*
-    The core of the fail-open defect: an expired certificate reached the default arm of the
-    verification switch and was accepted.
- */
+//  An expired certificate must be refused, not accepted by the default arm of the verification switch
 static void testExpiredCertificateRejected(void)
 {
     int rc = runCase("expired", 1, NULL, "expired");
@@ -223,7 +215,6 @@ static void testNotYetValidCertificateRejected(void)
 
 /*
     X509_VERIFY_PARAM_set1_host is configured for the peer name, so a mismatch must be fatal.
-    The callback previously discarded that result.
  */
 static void testHostnameMismatchRejected(void)
 {
@@ -277,23 +268,12 @@ static void testHostnameMismatchRejectedWithoutIssuerVerify(void)
 }
 
 /*
-    Certificate revocation.
-
-    8c4cda9: the revocation list was loaded into the X509 store but X509_V_FLAG_CRL_CHECK was
-    never set. OpenSSL's check_revocation() early-returns success without that flag, so the list
-    was never opened and a revoked certificate was accepted on every handshake - silently,
-    because an operator who configures a CRL has no indication it is inert.
-
-    The three cases below are the whole argument, and only all three together:
+    Certificate revocation. OpenSSL ignores a loaded CRL unless X509_V_FLAG_CRL_CHECK is set.
+    The three cases together prove the list is consulted:
 
       - a revoked certificate with the list configured is refused;
-      - a certificate from the same CA that is NOT on the list is still accepted, so the first
-        result is revocation and not a CRL that simply breaks every handshake;
-      - a revoked certificate with no list configured is accepted, so the first result comes
-        from consulting the list rather than from something else about that certificate.
-
-    Only the second of these fails if the flag is dropped again - but on its own it would be
-    indistinguishable from a misconfiguration, which is why the other two are here.
+      - a certificate from the same CA that is NOT on the list is still accepted;
+      - a revoked certificate with no list configured is accepted.
  */
 #define REVOKED_CRL  CERT_DIR "/revoked.crl"
 
@@ -316,9 +296,8 @@ static void testUnrevokedCertificateAcceptedWithCrl(void)
 }
 
 /*
-    Without a list there is nothing to check against, so the certificate is accepted on its own
-    merits. This is the pre-fix behaviour for every client, and it is what makes the difference
-    between the two results above attributable to the CRL.
+    Without a list the certificate is accepted on its own merits, which attributes the refusal
+    above to the CRL.
  */
 static void testRevokedCertificateAcceptedWithoutCrl(void)
 {
@@ -330,8 +309,7 @@ static void testRevokedCertificateAcceptedWithoutCrl(void)
 }
 
 /*
-    An empty list is a configured list. It must be honoured - and must not reject everything,
-    which is the failure mode of requiring a CRL for each link in the chain.
+    An empty list is a configured list. It must be honoured without rejecting everything.
  */
 static void testEmptyCrlAcceptsValidCertificate(void)
 {
@@ -356,9 +334,7 @@ static void testCipherSelection(void)
         tinfo("Skipped: No valid test certificate");
         return;
     }
-    /*
-        A suite the peer offers.
-     */
+    //  A suite the peer offers
     sp = rAllocSocket();
     rSetSocketCerts(sp, CA_CERT, NULL, NULL, NULL);
     rSetSocketVerify(sp, 1, 1);
@@ -450,7 +426,7 @@ static void testCipherBothGenerationsApplied(void)
 
 /*
     Session resumption. The session taken from a completed handshake is handed to a second
-    socket, which must still verify the peer - a resumed session is not a waived one.
+    socket, which must still verify the peer.
  */
 static void testSessionReuse(void)
 {
@@ -470,9 +446,7 @@ static void testSessionReuse(void)
     rc = rConnectSocket(sp, TEST_HOST, listenPort, rGetTicks() + 5 * TPS);
     ttrue(rc >= 0);
 
-    /*
-        A session exists only once a handshake has completed.
-     */
+    //  A session exists only once a handshake has completed
     session = rGetTlsSession(sp);
     tnotnull(session);
 
@@ -510,9 +484,7 @@ static void testSessionReuse(void)
 
     rFreeTlsSession(session);
 
-    /*
-        The accessors decline rather than crash when there is no session to give.
-     */
+    //  The accessors decline rather than crash when there is no session
     sp = rAllocSocket();
     session = rGetTlsSession(sp);
     tnull(session);
@@ -523,16 +495,8 @@ static void testSessionReuse(void)
 
 
 /*
-    The outbound default must be "verify".
-
-    A client that sets no explicit policy inherits the process-wide default, and that default is
-    what a server-side listener configuration must never touch. web's webSecureEndpoint used to
-    route "tls.verify.client" - a mutual-TLS server setting, false by default - into
-    rSetTlsDefaultVerify, which disabled certificate verification on every outbound connection the
-    process made. Configuring https therefore disarmed the TLS client.
-
-    This asserts the invariant directly: with no per-socket policy, an expired certificate is
-    still refused. If anything clobbers the default again, this fails.
+    The outbound default must be "verify". A listener's client-certificate setting must not alter
+    it, so with no per-socket policy an expired certificate is still refused.
  */
 static void testDefaultVerifyRejectsExpired(void)
 {
@@ -546,7 +510,7 @@ static void testDefaultVerifyRejectsExpired(void)
     rSetSocketDefaultCerts(CA_CERT, 0, 0, 0);
 
     sp = rAllocSocket();
-    //  Deliberately NO rSetSocketVerify - this socket must inherit the default
+    //  Deliberately NO rSetSocketVerify: this socket must inherit the default
     rSetTls(sp);
     rc = rConnectSocket(sp, TEST_HOST, listenPort, rGetTicks() + 5 * TPS);
 

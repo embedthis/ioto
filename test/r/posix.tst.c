@@ -1,5 +1,6 @@
 /*
-    posix.tst.c - Process hygiene on Unix: umask, inherited descriptors and signals, rRun limits, signal handlers, log file opening and daemonizing.
+    posix.tst.c - Process hygiene on Unix: umask, inherited descriptors and signals, rRun limits,
+    signal handlers, log file opening and daemonizing.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

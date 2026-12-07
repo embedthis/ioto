@@ -210,7 +210,7 @@
     <table class="parameters" title="Parameters">
     <tr><td class="param">webSocket</td><td><a class="ref" href="#struct_web_socket">WebSocket</a> object.</td></tr>
     <tr><td class="param">event</td><td>Event type.</td></tr>
-    <tr><td class="param">buf</td><td>Buffer holding this frame&apos;s data. On open and close, the buffer is NULL and the length is 0.</td></tr>
+    <tr><td class="param">buf</td><td>Buffer holding this frame&apos;s data. On open, the buffer is NULL and the length is 0. On close, the buffer holds the 2 byte big-endian status followed by the reason, is NUL terminated beyond the length, and is valid only during the callback.</td></tr>
     <tr><td class="param">len</td><td>Length of this frame&apos;s data.</td></tr>
     <tr><td class="param">arg</td><td>User argument.</td></tr>
     </table></dd></dl>

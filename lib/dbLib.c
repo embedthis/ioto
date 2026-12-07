@@ -738,7 +738,8 @@ typedef struct Env {
     DbItem next;                /* Next item to search for */
     DbModel *model;             /* Item schema model */
     Json *props;                /* Prepared properties for the query */
-    DbParams *params;           /* Supplied API parameters */
+    DbParams *params;           /* Supplied API parameters or &defaults */
+    DbParams defaults;          /* Parameters used when the caller supplies none */
     bool expired;               /* Query met expired items */
     cchar *indexSort;           /* Sort key property name */
     cchar *compare;             /* Compare operation for the query */
@@ -766,9 +767,6 @@ typedef struct DbChange {
     Time due;                   //  When change is due to be sent
 } DbChange;
 
-#define SETUP(db, model, props, params, cmd, env) \
-        setup(db, model, props, params ? params : &(DbParams) {}, cmd, env)
-
 #define USER_ALLOC        0x1 /* User allocated json */
 
 //  Latest numeric date accepted, 9999-12-31T23:59:59.999Z, so stored dates keep a four digit year
@@ -795,6 +793,7 @@ static DbModel *allocModel(Db *db, cchar *name, cchar *sync, Time delay);
 static int applyChange(Db *db, cchar *cmd, cchar *model, cchar *value);
 static int applyJournal(Db *db);
 static bool checkEnum(DbField *field, cchar *value);
+static int checkEnumProperty(Db *db, DbField *field, cchar *name, cchar *value);
 static int checkRequired(Db *db, DbModel *model, Json *json);
 static int checkUnique(Db *db, DbModel *model, Json *json, cchar *key, bool bypass);
 static void clearItem(DbItem *item);
@@ -825,6 +824,8 @@ static bool matchItem(RbNode *rp, Json *j1, JsonNode *n1, Json *j2, JsonNode *n2
 static int mapTypes(Db *db, DbModel *model, Json *props);
 static bool isNumber(cchar *value);
 static bool isScalarType(cchar *type);
+static bool isUnknownField(void *arg, Json *json, JsonNode *node, int nid);
+static bool isUndefined(void *arg, Json *json, JsonNode *node, int nid);
 static int loadData(Db *db, cchar *path);
 static int loadIndexes(Db *db);
 static int loadModels(Db *db, Json *json);
@@ -851,7 +852,7 @@ static Json *toJson(DbItem *item);
 static int writeBlock(Db *db, cchar *buf);
 static int writeChangeToJournal(Db *db, DbModel *model, DbItem *item, cchar *cmd, cchar *value);
 static int writeItem(FILE *fp, DbItem *item);
-static int writeSize(Db *db, uint32_t len);
+static int writeSize(Db *db, uint32 len);
 
 /************************************** Code ***********************************/
 /*
@@ -1161,7 +1162,7 @@ static int loadData(Db *db, cchar *path)
 {
     DbItem *item;
     FILE   *fp;
-    char   corrupt[ME_MAX_FNAME];
+    char   *corrupt;
     int    format, rc;
 
     if (!db || !path || !*path) {
@@ -1177,15 +1178,24 @@ static int loadData(Db *db, cchar *path)
         }
         while (1) {
             if ((rc = readItem(fp, format, &item)) < 0) {
-                /* Preserve the corrupt file before the next save replaces it with the readable records. */
+                //  Preserve the corrupt file before the next save replaces it with the readable records
                 fclose(fp);
-                sfmtbuf(corrupt, sizeof(corrupt), "%s.corrupt", path);
+                if (db->flags & DB_READ_ONLY) {
+                    //  Nothing will write the store, so the original is already preserved
+                    dberror(db, rc, "Corrupt record in database %s, remaining items are not loaded", path);
+                    rError("db", "%s", db->error);
+                    return 0;
+                }
+                corrupt = sfmt("%s.corrupt", path);
                 if (rCopyFile(path, corrupt, 0600) < 0) {
-                    return dberror(db, R_ERR_CANT_WRITE, "Corrupt record in database %s and cannot preserve it as %s",
-                                   path, corrupt);
+                    rc = dberror(db, R_ERR_CANT_WRITE, "Corrupt record in database %s and cannot preserve it as %s",
+                                 path, corrupt);
+                    rFree(corrupt);
+                    return rc;
                 }
                 dberror(db, rc, "Corrupt record in database %s, remaining items are lost, original preserved as %s",
                         path, corrupt);
+                rFree(corrupt);
                 rError("db", "%s", db->error);
                 return 0;
             }
@@ -1207,7 +1217,7 @@ PUBLIC int dbSave(Db *db, cchar *path)
     RbTree *rbt;
     RbNode *rp;
     DbItem *item;
-    char   temp[ME_MAX_FNAME];
+    char   *temp;
     FILE   *fp;
     int    rc, skipped;
 
@@ -1226,12 +1236,15 @@ PUBLIC int dbSave(Db *db, cchar *path)
     /*
         Write to temp and then rename incase of an outage while writing
      */
-    sfmtbuf(temp, sizeof(temp), "%s.save", path);
+    temp = sfmt("%s.save", path);
     if ((fp = fopen(temp, "w")) == NULL) {
-        return dberror(db, R_ERR_CANT_OPEN, "Cannot open %s", temp);
+        rc = dberror(db, R_ERR_CANT_OPEN, "Cannot open %s", temp);
+        rFree(temp);
+        return rc;
     }
     if (writeHeader(fp) < 0) {
         fclose(fp);
+        rFree(temp);
         return dberror(db, R_ERR_CANT_WRITE, "Cannot write version to database file: %d", errno);
     }
     skipped = 0;
@@ -1248,6 +1261,7 @@ PUBLIC int dbSave(Db *db, cchar *path)
                 continue;
             }
             fclose(fp);
+            rFree(temp);
             return dberror(db, R_ERR_CANT_WRITE, "Cannot save item");
         }
     }
@@ -1257,11 +1271,14 @@ PUBLIC int dbSave(Db *db, cchar *path)
      */
     if (rFlushFile(fileno(fp)) < 0) {
         fclose(fp);
+        rFree(temp);
         return dberror(db, R_ERR_CANT_WRITE, "Cannot sync database file: %d", errno);
     }
     fclose(fp);
 
-    if (replaceFile(temp, path) < 0) {
+    rc = replaceFile(temp, path);
+    rFree(temp);
+    if (rc < 0) {
         return dberror(db, R_ERR_CANT_WRITE, "Cannot rename save temp file");
     }
     syncDir(path);
@@ -1274,9 +1291,8 @@ PUBLIC int dbSave(Db *db, cchar *path)
     }
     if (skipped) {
         /*
-            The save itself succeeded. Record the omission so it is inspectable, but do not
-            fail the save: an item this large can be neither stored nor journalled, so keeping
-            the journal for it would grow it without bound and never checkpoint.
+            Record the omission but do not fail the save. Keeping the journal for an item that can
+            never be stored would grow it without bound.
          */
         dberror(db, R_ERR_WONT_FIT, "Omitted %d oversize item(s) from the database", skipped);
     }
@@ -1308,15 +1324,15 @@ static int saveDb(Db *db)
 static void syncDir(cchar *path)
 {
 #if !ME_WIN_LIKE
-    char dir[ME_MAX_FNAME];
+    char *dir;
     int  fd;
 
-    scopy(dir, sizeof(dir), path);
-    rDirname(dir);
+    dir = rDirname(sclone(path));
     if ((fd = open(*dir ? dir : ".", O_RDONLY)) >= 0) {
         rFlushFile(fd);
         close(fd);
     }
+    rFree(dir);
 #else
     (void) path;
 #endif
@@ -1337,10 +1353,13 @@ static int setup(Db *db, cchar *modelName, Json *props, DbParams *params, cchar 
     ssize    prefixLen;
     int      rc;
 
-    if (!db || !cmd || !env || !params) {
+    if (!db || !cmd || !env) {
         return R_ERR_BAD_ARGS;
     }
     memset(env, 0, sizeof(Env));
+    if (!params) {
+        params = &env->defaults;
+    }
     rFree(db->error);
     db->error = 0;
 
@@ -1389,6 +1408,9 @@ static int setup(Db *db, cchar *modelName, Json *props, DbParams *params, cchar 
         if (model && model->expiresField && !smatch(cmd, "update")) {
             env->mustMatch = 1;
         }
+        //  Add global context properties. These take precedence over API supplied properties.
+        addContext(db, props);
+
         /*
             Validate properties. This ensures only schema properties are accepeted and it validates
                enum values.
@@ -1403,22 +1425,19 @@ static int setup(Db *db, cchar *modelName, Json *props, DbParams *params, cchar 
                 rTrace("db", "Unknown property \"%s\" in model \"%s\"", prop->name, modelName);
                 continue;
             }
-            if (field->enums) {
-                if (!checkEnum(field, prop->value)) {
-                    rc = dberror(db, R_ERR_BAD_ARGS, "Invalid property \"%s\" value \"%s\"",
-                                 prop->name, prop->value);
-                    goto fail;
-                }
+            if (checkEnumProperty(db, field, prop->name, prop->value) < 0) {
+                rc = R_ERR_BAD_ARGS;
+                goto fail;
             }
             if (!smatch(prop->name, env->indexSort) && !smatch(cmd, "update")) {
                 env->mustMatch = 1;
             }
         }
-        //  Add global context properties. These take precedence over API supplied properties.
-        addContext(db, props);
 
         //  On create only, set default property values
         if (smatch(cmd, "create") || (smatch(cmd, "update") && env->params->upsert)) {
+            //  Without a merge, undefined is not a removal marker. Treat the property as absent.
+            jsonRemoveIf(props, 0, NULL, isUndefined, NULL);
             setDefaults(db, model, props);
         }
         if (db->timestamps && smatch(cmd, "create")) {
@@ -1521,9 +1540,7 @@ static void freeEnv(Env *env)
         env->props = 0;
     }
     if (env->expired && !env->db->expireEvent) {
-        /*
-            Defer expiry removal so callbacks cannot free an item being returned by a read.
-         */
+        //  Defer expiry removal so callbacks cannot free an item being returned by a read
         env->db->expireEvent = rStartEvent((REventProc) removeExpiredEvent, env->db, 0);
     }
 }
@@ -1547,7 +1564,7 @@ PUBLIC const DbItem *dbCreate(Db *db, cchar *modelName, Json *props, DbParams *p
     if (!db) {
         return NULL;
     }
-    if (SETUP(db, modelName, props, params, "create", &env) < 0) {
+    if (setup(db, modelName, props, params, "create", &env) < 0) {
         return 0;
     }
     if (!env.params->upsert && rbLookup(env.index, &env.search, &env)) {
@@ -1603,7 +1620,7 @@ PUBLIC const DbItem *dbGet(Db *db, cchar *modelName, Json *props, DbParams *para
     if (!db) {
         return 0;
     }
-    if (SETUP(db, modelName, props, params, "get", &env) < 0) {
+    if (setup(db, modelName, props, params, "get", &env) < 0) {
         return 0;
     }
     for (ITERATE_INDEX(env.index, rp, &env.search, &env)) {
@@ -1633,7 +1650,7 @@ PUBLIC cchar *dbGetField(Db *db, cchar *modelName, cchar *fieldName, Json *props
     if (!db || !modelName || !fieldName) {
         return 0;
     }
-    if (SETUP(db, modelName, props, params, "get", &env) < 0) {
+    if (setup(db, modelName, props, params, "get", &env) < 0) {
         return 0;
     }
     for (ITERATE_INDEX(env.index, rp, &env.search, &env)) {
@@ -1723,7 +1740,7 @@ PUBLIC RList *dbFind(Db *db, cchar *modelName, Json *props, DbParams *params)
     if (!db) {
         return 0;
     }
-    if (SETUP(db, modelName, props, params, "find", &env) < 0) {
+    if (setup(db, modelName, props, params, "find", &env) < 0) {
         return 0;
     }
     limit = env.params->limit ? env.params->limit : MAXINT;
@@ -1788,7 +1805,7 @@ PUBLIC const DbItem *dbFindOne(Db *db, cchar *modelName, Json *props, DbParams *
     if (!db) {
         return 0;
     }
-    if (SETUP(db, modelName, props, params, "find", &env) < 0) {
+    if (setup(db, modelName, props, params, "find", &env) < 0) {
         return 0;
     }
     for (ITERATE_INDEX(env.index, rp, &env.search, &env)) {
@@ -1820,15 +1837,13 @@ PUBLIC int dbRemove(Db *db, cchar *modelName, Json *props, DbParams *params)
     if (!db || !props) {
         return R_ERR_BAD_ARGS;
     }
-    if (SETUP(db, modelName, props, params, "remove", &env) < 0) {
+    if (setup(db, modelName, props, params, "remove", &env) < 0) {
         return db->code;
     }
     limit = env.params->limit ? env.params->limit : 1;
     search = &env.search;
 
-    /*
-        Collect keys first; removal callbacks can free other index nodes.
-     */
+    //  Collect keys first; removal callbacks can free other index nodes
     keys = rAllocList(0, R_TEMPORAL_VALUE);
     for (rp = rbLookupFirst(env.index, search, &env); rp; rp = rbLookupNext(env.index, rp, search, &env)) {
         item = rp->data;
@@ -1840,9 +1855,7 @@ PUBLIC int dbRemove(Db *db, cchar *modelName, Json *props, DbParams *params)
             }
         }
     }
-    /*
-        Look up again because earlier callbacks may have removed the item.
-     */
+    //  Look up again because earlier callbacks may have removed the item
     count = 0;
     for (ITERATE_ITEMS(keys, key, index)) {
         lookup.key = key;
@@ -1884,7 +1897,7 @@ PUBLIC int dbRemoveExpired(Db *db, bool notify)
 
     for (ITERATE_NAME_DATA(db->models, np, model)) {
         if (!model->expiresField) continue;
-        if ((rc = SETUP(db, model->name, NULL, NULL, "find", &env)) < 0) {
+        if ((rc = setup(db, model->name, NULL, NULL, "find", &env)) < 0) {
             break;
         }
 again:
@@ -1963,13 +1976,14 @@ PUBLIC const DbItem *dbSetField(Db *db, cchar *modelName, cchar *fieldName, ccha
     Env    env;
     RbNode *rp;
     DbItem *item;
-    Json   *json;
+    DbField *field;
+    Json   *json, *typed;
     char   *str, *snapshot;
 
     if (!db || !modelName || !fieldName) {
         return 0;
     }
-    if (SETUP(db, modelName, props, params, "update", &env) < 0) {
+    if (setup(db, modelName, props, params, "update", &env) < 0) {
         return 0;
     }
     if (smatch(fieldName, db->type) || smatch(fieldName, getIndexSort(db, "primary")) ||
@@ -1977,6 +1991,26 @@ PUBLIC const DbItem *dbSetField(Db *db, cchar *modelName, cchar *fieldName, ccha
         freeEnv(&env);
         dberror(db, R_ERR_BAD_ARGS, "Cannot set an item's key or type field");
         return 0;
+    }
+    //  Validate and map the value as dbUpdate would
+    typed = 0;
+    if ((field = rLookupName(env.model->fields, fieldName)) == 0) {
+        freeEnv(&env);
+        dberror(db, R_ERR_BAD_ARGS, "Unknown property \"%s\" in model \"%s\"", fieldName, modelName);
+        return 0;
+    }
+    if (value) {
+        if (checkEnumProperty(db, field, fieldName, value) < 0 ||
+            (typed = jsonAlloc()) == 0 ||
+            jsonSet(typed, 0, fieldName, value, 0) < 0 ||
+            mapTypes(db, env.model, typed) < 0) {
+            if (!db->error) {
+                dberror(db, R_ERR_BAD_ARGS, "Invalid property \"%s\" value \"%s\"", fieldName, value);
+            }
+            jsonFree(typed);
+            freeEnv(&env);
+            return 0;
+        }
     }
     item = 0;
     snapshot = 0;
@@ -1997,14 +2031,16 @@ PUBLIC const DbItem *dbSetField(Db *db, cchar *modelName, cchar *fieldName, ccha
         json = env.props;
     } else {
         dberror(db, R_ERR_NOT_READY, "Cannot set field, item does not exist");
+        jsonFree(typed);
         freeEnv(&env);
         return 0;
     }
     if (value == NULL) {
         jsonRemove(json, 0, fieldName);
     } else {
-        jsonSet(json, 0, fieldName, value, 0);
+        jsonSet(json, 0, fieldName, jsonGet(typed, 0, fieldName, 0), jsonGetType(typed, 0, fieldName));
     }
+    jsonFree(typed);
     if (!item || value) {
         setTimestamps(env.model, json, env.params, "update");
     }
@@ -2096,7 +2132,7 @@ PUBLIC const DbItem *dbUpdate(Db *db, cchar *modelName, Json *props, DbParams *p
         dberror(db, R_ERR_BAD_ARGS, "Cannot update, bad properties");
         return 0;
     }
-    if (SETUP(db, modelName, props, params, "update", &env) < 0) {
+    if (setup(db, modelName, props, params, "update", &env) < 0) {
         return 0;
     }
     item = 0;
@@ -2399,9 +2435,7 @@ static void setTimestamps(DbModel *model, Json *props, DbParams *params, cchar *
     char *value;
 
     if (params && params->bypass) {
-        /*
-            Preserve journal timestamps so replayed removals match their items.
-         */
+        //  Preserve journal timestamps so replayed removals match their items
         return;
     }
     value = 0;
@@ -2488,17 +2522,19 @@ static int mapTypes(Db *db, DbModel *model, Json *props)
     if (!db || !model || !props) {
         return R_ERR_BAD_ARGS;
     }
-again:
+    //  Unknown fields may be context that does not apply for this model
+    if (props->count > 0 && jsonRemoveIf(props, 0, NULL, isUnknownField, model) < 0) {
+        return dberror(db, R_ERR_BAD_STATE, "Cannot remove unknown properties");
+    }
     for (ITERATE_JSON(props, 0, prop, ppid)) {
         field = rLookupName(model->fields, prop->name);
-        if (!field) {
-            //  Unknown field. Maybe context that does not apply for this model
-            jsonRemove(props, ppid, 0);
-            //  Can't iterate and mutate
-            goto again;
-        }
-        if (prop->type == JSON_PRIMITIVE && smatch(prop->value, "undefined")) {
+        if (isUndefined(NULL, props, prop, 0)) {
             continue;
+        }
+        if (prop->type != JSON_OBJECT && prop->type != JSON_ARRAY &&
+            (smatch(field->type, "object") || smatch(field->type, "array"))) {
+            return dberror(db, R_ERR_BAD_ARGS, "Invalid %s in property \"%s\": not a container value",
+                           field->type, prop->name);
         }
         if ((prop->type == JSON_OBJECT || prop->type == JSON_ARRAY) && isScalarType(field->type)) {
             return dberror(db, R_ERR_BAD_ARGS, "Invalid %s in property \"%s\": not a scalar value",
@@ -2553,6 +2589,24 @@ again:
     return 0;
 }
 
+/*
+    The undefined primitive is the removal marker for merge updates
+ */
+static bool isUndefined(void *arg, Json *json, JsonNode *node, int nid)
+{
+    (void) arg;
+    (void) json;
+    (void) nid;
+    return node->type == JSON_PRIMITIVE && smatch(node->value, "undefined");
+}
+
+static bool isUnknownField(void *arg, Json *json, JsonNode *node, int nid)
+{
+    (void) json;
+    (void) nid;
+    return rLookupName(((DbModel*) arg)->fields, node->name) == NULL;
+}
+
 static bool isScalarType(cchar *type)
 {
     return smatch(type, "boolean") || smatch(type, "date") || smatch(type, "number") || smatch(type, "string");
@@ -2580,15 +2634,7 @@ static bool isNumber(cchar *value)
  */
 static void selectProperties(Db *db, DbModel *model, Json *props, DbParams *params, cchar *cmd)
 {
-    JsonNode *prop;
-    DbField  *field;
-
-    for (ITERATE_JSON(props, 0, prop, ppid)) {
-        field = rLookupName(model->fields, prop->name);
-        if (!field) {
-            jsonRemove(props, ppid, 0);
-        }
-    }
+    jsonRemoveIf(props, 0, NULL, isUnknownField, model);
     if (smatch(cmd, "create") || (smatch(cmd, "update") && params->upsert)) {
         jsonSet(props, 0, db->type, (char*) model->name, 0);
     }
@@ -2600,8 +2646,9 @@ static void selectProperties(Db *db, DbModel *model, Json *props, DbParams *para
  */
 static bool matchItem(RbNode *rp, Json *j1, JsonNode *n1, Json *j2, JsonNode *n2, Env *env)
 {
+    DbModel  *model;
     JsonNode *c1, *c2;
-    cchar    *expires;
+    cchar    *expires, *type;
     char     *now;
     int      index, nid, rc;
 
@@ -2654,8 +2701,13 @@ static bool matchItem(RbNode *rp, Json *j1, JsonNode *n1, Json *j2, JsonNode *n2
         nid = jsonGetNodeId(j2, n2);
         rc = (env->params->where)(j2, nid, env->params->arg);
     }
-    if (rc && env->model->expiresField) {
-        expires = jsonGet(j2, 0, env->model->expiresField, 0);
+    //  A read without a model spans models, so expire the item by its own model
+    model = env->model;
+    if (!model && (type = jsonGet(j2, 0, env->db->type, 0)) != 0) {
+        model = rLookupName(env->db->models, type);
+    }
+    if (rc && model && model->expiresField) {
+        expires = jsonGet(j2, 0, model->expiresField, 0);
         now = rGetIsoDate(rGetTime());
         if (expires && scmp(expires, now) <= 0) {
             env->expired = 1;
@@ -2728,14 +2780,16 @@ static DbField *allocField(Db *db, cchar *name, Json *json, int fid)
 {
     DbField  *field;
     JsonNode *enums, *child;
+    cchar    *attr;
 
     if (!name || !json || fid < 0) {
         return NULL;
     }
-    if (jsonGetNode(json, fid, "validate") || jsonGetNode(json, fid, "crypt")) {
-        dberror(db, R_ERR_BAD_ARGS,
-                "Field \"%s\" declares unsupported schema attribute \"%s\"", name,
-                jsonGetNode(json, fid, "validate") ? "validate" : "crypt");
+    //  Results return every stored field, so "drop" cannot keep a field out of them
+    if ((attr = jsonGetNode(json, fid, "validate") ? "validate" :
+                jsonGetNode(json, fid, "crypt") ? "crypt" :
+                jsonGetNode(json, fid, "drop") ? "drop" : 0) != 0) {
+        dberror(db, R_ERR_BAD_ARGS, "Field \"%s\" declares unsupported schema attribute \"%s\"", name, attr);
         return NULL;
     }
     if (jsonGetNode(json, fid, "map")) {
@@ -2763,9 +2817,7 @@ static DbField *allocField(Db *db, cchar *name, Json *json, int fid)
     field->unique = jsonGetBool(json, fid, "unique", 0);
 
     if ((enums = jsonGetNode(json, fid, "enum")) != 0) {
-        /*
-            Compare decoded enum values so embedded quotes remain part of the value.
-         */
+        //  Compare decoded enum values so embedded quotes remain part of the value
         field->enums = rAllocList(0, R_TEMPORAL_VALUE);
         for (ITERATE_JSON(json, enums, child, cid)) {
             rAddItem(field->enums, child->value);
@@ -2927,6 +2979,10 @@ static char *checkSize(Db *db, cchar *key, Json *json)
     char *value;
 
     value = jsonToString(json, 0, 0, 0);
+    if (value == 0) {
+        dberror(db, R_ERR_BAD_ARGS, "Item \"%s\" is nested too deeply to store", key);
+        return 0;
+    }
     if (slen(value) > DB_MAX_ITEM) {
         rFree(value);
         dberror(db, R_ERR_WONT_FIT, "Item \"%s\" exceeds the maximum size of %d bytes", key, DB_MAX_ITEM);
@@ -3060,9 +3116,9 @@ PUBLIC Json *dbPropsToJson(cchar *props[])
  */
 static int readItem(FILE *fp, int format, DbItem **item)
 {
-    uint32_t length;
-    char     key[DB_MAX_KEY];
-    char     *data;
+    uint32 length;
+    char   key[DB_MAX_KEY];
+    char   *data;
 
     if (!fp || !item) {
         return R_ERR_BAD_ARGS;
@@ -3105,21 +3161,21 @@ static int readItem(FILE *fp, int format, DbItem **item)
  */
 static int writeItem(FILE *fp, DbItem *item)
 {
-    char     *value;
-    uint32_t keyLen, length;
-    int      rc;
+    char   *value;
+    uint32 keyLen, length;
+    int    rc;
 
     /*
         Refuse to write a record that readItem would reject. Writing one silently truncates the
         database at that item on the next load. Both lengths are checked before anything is
         written, because a half written record corrupts the store just as badly.
      */
-    keyLen = (uint32_t) slen(item->key);
+    keyLen = (uint32) slen(item->key);
     if (keyLen == 0 || keyLen > (DB_MAX_KEY - 1)) {
         return R_ERR_WONT_FIT;
     }
     value = item->json ? jsonToString(item->json, 0, 0, 0) : item->value;
-    length = (uint32_t) slen(value);
+    length = (uint32) slen(value);
     if (length == 0 || length > DB_MAX_ITEM) {
         if (value != item->value) {
             rFree(value);
@@ -3177,9 +3233,7 @@ static void change(Db *db, DbModel *model, DbItem *item, DbParams *params, cchar
     }
     delay = getDelay(db, model, params);
     if (delay > 0 && smatch(cmd, "remove")) {
-        /*
-            Journal removals before the caller frees the item.
-         */
+        //  Journal removals before the caller frees the item
         delay = 0;
     }
     if (delay > 0) {
@@ -3242,9 +3296,7 @@ static void commitChange(Db *db)
 
     now = rGetTicks();
 
-    /*
-        Collect keys first, then recheck each change because callbacks may alter the pending set.
-     */
+    //  Collect keys first, then recheck each change because callbacks may alter the pending set
     if ((due = rAllocList(0, R_TEMPORAL_VALUE)) == 0) {
         return;
     }
@@ -3260,9 +3312,7 @@ static void commitChange(Db *db)
         model = change->model;
         params = change->params;
         cmd = change->cmd;
-        /*
-            Discard before notifying so callbacks can schedule a new change for the same item.
-         */
+        //  Discard before notifying so callbacks can schedule a new change for the same item
         freeChange(db, change);
 
         search.key = key;
@@ -3278,10 +3328,8 @@ static void commitChange(Db *db)
     rFreeList(due);
 
     /*
-        Reschedule from what remains, which must be computed after the callbacks have run.
-        A callback that adds a delayed change cannot schedule its own event, because db->due
-        is still set to this deadline and its change is not earlier. Computing nextDue before
-        the callbacks would strand those changes with no timer.
+        Reschedule after the callbacks have run. A callback that adds a delayed change cannot
+        schedule its own event while db->due is still this deadline.
      */
     nextDue = MAXINT64;
     for (ITERATE_NAME_DATA(db->changes, np, change)) {
@@ -3330,7 +3378,7 @@ static int writeChangeToJournal(Db *db, DbModel *model, DbItem *item, cchar *cmd
     }
 
     //  These set journalError on errors - handled below
-    writeSize(db, (uint32_t) bufsize);
+    writeSize(db, (uint32) bufsize);
     writeBlock(db, cmd);
     writeBlock(db, model->name);
     writeBlock(db, value);
@@ -3361,7 +3409,7 @@ static int flushJournal(Db *db)
     return db->journalError ? R_ERR_CANT_WRITE : 0;
 }
 
-static int writeSize(Db *db, uint32_t len)
+static int writeSize(Db *db, uint32 len)
 {
     if (writeLength(db->journal, len) < 0) {
         db->journalError = 1;
@@ -3375,9 +3423,9 @@ static int writeSize(Db *db, uint32_t len)
  */
 static int writeBlock(Db *db, cchar *buf)
 {
-    uint32_t len;
+    uint32 len;
 
-    len = (uint32_t) (slen(buf) + 1);
+    len = (uint32) (slen(buf) + 1);
     if (writeLength(db->journal, len) < 0) {
         db->journalError = 1;
         return dberror(db, R_ERR_CANT_WRITE, "Cannot write to db journal file");
@@ -3427,6 +3475,9 @@ static int openJournal(Db *db, bool append)
         }
         db->journalSize = 0;
     }
+#if ME_UNIX_LIKE
+    fcntl(fileno(db->journal), F_SETFD, FD_CLOEXEC);
+#endif
     db->journalCreated = rGetTicks();
     db->journalError = 0;
     return 0;
@@ -3490,7 +3541,7 @@ static int applyJournal(Db *db)
  */
 static int readSize(Db *db, FILE *fp, int format, size_t *sizep)
 {
-    uint32_t len;
+    uint32 len;
 
     *sizep = 0;
     if (readLength(fp, format, &len) < 0) {
@@ -3510,7 +3561,7 @@ static int readSize(Db *db, FILE *fp, int format, size_t *sizep)
  */
 static int readBlock(Db *db, FILE *fp, RBuf *buf, int format, cchar **block)
 {
-    uint32_t len;
+    uint32 len;
 
     *block = 0;
     //  The length includes a trailing null. Don't read the length into the buffer.
@@ -3519,13 +3570,17 @@ static int readBlock(Db *db, FILE *fp, RBuf *buf, int format, cchar **block)
     }
     /*
         The record size grew the buffer, so a block that does not fit the remaining space is
-        lying about its length. Never read past the buffer.
+        lying about its length. Never read past the buffer. The length includes the trailing null.
      */
-    if (len == 0 || len > DB_MAX_ITEM || (size_t) len > rGetBufSpace(buf)) {
+    if (len == 0 || len > DB_MAX_ITEM + 1 || (size_t) len > rGetBufSpace(buf)) {
         return dberror(db, R_ERR_CANT_READ, "Corrupt database journal block length %u", len);
     }
     if (fread(rGetBufStart(buf), (size_t) len, 1, fp) != 1) {
         return endOfJournal(db, fp);
+    }
+    //  Callers use the block as a string
+    if (rGetBufStart(buf)[len - 1] != '\0') {
+        return dberror(db, R_ERR_CANT_READ, "Corrupt database journal block, missing terminator");
     }
     *block = rGetBufStart(buf);
     rAdjustBufEnd(buf, (ssize) len);
@@ -3705,9 +3760,7 @@ PUBLIC void dbRemoveCallback(Db *db, DbCallbackProc proc, cchar *model, void *ar
     for (ITERATE_ITEMS(db->callbacks, cb, ci)) {
         if (!cb->removed && cb->proc == proc && cb->arg == arg &&
             ((model == NULL && cb->model == NULL) || (model && cb->model && smatch(model, cb->model)))) {
-            /*
-                Defer removal until the outermost callback iteration completes.
-             */
+            //  Defer removal until the outermost callback iteration completes
             cb->removed = 1;
             if (db->callbackDepth == 0) {
                 sweepCallbacks(db);
@@ -3825,6 +3878,17 @@ static bool checkEnum(DbField *field, cchar *value)
     return 0;
 }
 
+/*
+    Validate a property value against the field's enum list, if it has one
+ */
+static int checkEnumProperty(Db *db, DbField *field, cchar *name, cchar *value)
+{
+    if (field->enums && !checkEnum(field, value)) {
+        return dberror(db, R_ERR_BAD_ARGS, "Invalid property \"%s\" value \"%s\"", name, value);
+    }
+    return 0;
+}
+
 static cchar *LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZZ";
 
 /*
@@ -3907,10 +3971,17 @@ PUBLIC int dbLoadDataItems(Db *db, Json *json, JsonNode *parent)
 
 PUBLIC void dbReset(cchar *path)
 {
-    char pbuf[ME_MAX_FNAME];
+    cchar *suffixes[] = { ".jnl", ".save", ".corrupt", 0 };
+    char  *name;
+    int   i;
 
     unlink(path);
-    unlink(sfmtbuf(pbuf, sizeof(pbuf), "%s.jnl", path));
+    //  Sidecar files can retain user records after the store is removed.
+    for (i = 0; suffixes[i]; i++) {
+        name = sjoin(path, suffixes[i], NULL);
+        unlink(name);
+        rFree(name);
+    }
 }
 
 PUBLIC cchar *dbType(Db *db)

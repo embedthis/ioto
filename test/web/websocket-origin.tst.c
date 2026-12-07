@@ -5,9 +5,8 @@
     handshake, with no preflight and no response header that can stop it, so the server has to
     refuse the upgrade itself (RFC 6455 4.2.2).
 
-    The shared test server configures no "web.webSockets.origins" list, which selects the
-    same-origin default. The allowlist branch therefore needs its own configuration, so the
-    origin cases start hosts in process. Ports 4293-4294 are used by this test alone.
+    The allowlist cases start in-process hosts on ports 4293-4294, as the shared server uses the
+    same-origin default.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -27,14 +26,14 @@ static char *HTTPS;
 //  An explicit allowlist. Only these origins may open a socket.
 #define CONFIG_LIST                                                          \
     "{web: {documents: './site', listen: ['http://127.0.0.1:4293'],"         \
-    " routes: [{match: '/ws/', methods: ['GET'], handler: 'action'}],"       \
+    " routes: [{match: '/ws/', methods: ['GET'], handler: 'action', webSockets: true}],"  \
     " webSockets: {enable: true, protocol: 'chat',"                          \
     "  origins: ['https://allowed.example.com', 'http://other.example.com']}}}"
 
 //  "*" is the documented way to opt out of the check entirely
 #define CONFIG_ANY                                                           \
     "{web: {documents: './site', listen: ['http://127.0.0.1:4294'],"         \
-    " routes: [{match: '/ws/', methods: ['GET'], handler: 'action'}],"       \
+    " routes: [{match: '/ws/', methods: ['GET'], handler: 'action', webSockets: true}],"  \
     " webSockets: {enable: true, protocol: 'chat', origins: ['*']}}}"
 
 #define UPGRADE_HEADERS                                                      \
@@ -118,7 +117,7 @@ static void testSameOriginDefault(void)
 {
     char headers[256];
 
-    //  No Origin at all - a non-browser client, allowed
+    //  No Origin at all: a non-browser client, allowed
     checkUpgrade(HTTP, NULL, 101);
 
     //  Origin matching the host we connected to
@@ -154,7 +153,7 @@ static void testOriginAllowlist(void)
      */
     checkUpgradePort(PORT_LIST, "Origin: http://127.0.0.1:4293\r\n", 403);
 
-    //  An absent Origin is still allowed - the check only applies to browser-attached origins
+    //  An absent Origin is still allowed: the check only applies to browser-attached origins
     checkUpgradePort(PORT_LIST, NULL, 101);
 
     //  Matching is exact, not by prefix or suffix

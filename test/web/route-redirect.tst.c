@@ -1,13 +1,9 @@
 /*
     route-redirect.tst.c - A route "redirect" is terminal and never replaces the role check
 
-    A route redirect used to be evaluated as the alternative to the route's role check, and issuing
-    it left the request in the normal dispatch flow. The response was safe - the second write was
-    suppressed - but everything the handler did before writing still happened, so PUT and DELETE
-    mutated the filesystem behind the 302, unauthenticated when the route also carried a role.
+    A redirect must end dispatch so PUT and DELETE do not mutate files behind the 302.
 
-    Each case runs against an in-process host on port 4294, which this test uses alone, because the
-    shared server configures no route redirects.
+    Each case runs against an in-process host on port 4294, which this test uses alone.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

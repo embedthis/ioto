@@ -2,15 +2,10 @@
 #
 #   hardening.tst.sh - Fail when a generated build configuration loses a hardening flag
 #
-#   Reads the ALL_CFLAGS and ALL_LDFLAGS that projects/gmake2 and apps/*/projects/gmake2 actually
-#   compile and link with, so a flag present in the premake source but dropped or misplaced in
-#   generation is caught. A flag in buildoptions reaches only the compile line: -pie there links
-#   nothing, which is how executables were once linked without it on every compiler that does not
-#   default to PIE.
-#
-#   The flags are defined once, in projects/ioto-config.lua, and shared by the library, the tools
-#   and every app. A second copy in another premake5.lua is how the two sets drifted, so that is
-#   checked too. Windows must link the dynamic CRT so Windows Update services CRT security fixes.
+#   Reads the ALL_CFLAGS and ALL_LDFLAGS the generated makefiles actually use, so a flag dropped or
+#   misplaced in generation is caught: -pie in buildoptions reaches only the compile line. The flags
+#   are defined once, in projects/ioto-config.lua. Windows must link the dynamic CRT so Windows Update
+#   services CRT security fixes.
 #
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 status=0
@@ -57,10 +52,12 @@ for mk in "${makefiles[@]}" ; do
             label="$name ${cfg}_${plat}"
             has "$label CFLAGS" "$cf" -fstack-protector-strong
             has "$label CFLAGS" "$cf" -Wformat-security
+            has "$label CFLAGS" "$cf" '$(IOTO_AUTO_VAR_INIT)'
             lacks "$label CFLAGS" "$cf" -pie
             lacks "$label CFLAGS" "$cf" --param=ssp-buffer-size=4
             if [ "$plat" != macosx ] ; then
                 has "$label CFLAGS" "$cf" -fPIE
+                has "$label CFLAGS" "$cf" -fstack-clash-protection
                 if [ "$cfg" = release ] ; then
                     has "$label CFLAGS" "$cf" -U_FORTIFY_SOURCE
                     has "$label CFLAGS" "$cf" -D_FORTIFY_SOURCE=3
@@ -95,11 +92,44 @@ for lua in "$ROOT"/projects/premake5.lua "$ROOT"/apps/*/projects/premake5.lua ; 
     grep -q 'dofile(ROOT .. "/projects/ioto-config.lua")' "$lua" || fail "$name: does not dofile projects/ioto-config.lua"
 done
 
-#   Windows: dynamic CRT in every configuration of every project
+#
+#   Windows: dynamic CRT in every configuration of every project, and Control Flow Guard (/guard:cf)
+#   on every compile and, for an executable, every link. A static library has no link step of its
+#   own: the executable that links it enforces the guard.
+#
 for proj in "$ROOT"/projects/vs2022/*.vcxproj "$ROOT"/apps/*/projects/vs2022/*.vcxproj ; do
     name="${proj#"$ROOT"/}"
     if grep -qE '<RuntimeLibrary>MultiThreaded(Debug)?</RuntimeLibrary>' "$proj" ; then
         fail "$name: links the static CRT"
+    fi
+    lib=0
+    grep -q '<ConfigurationType>StaticLibrary</ConfigurationType>' "$proj" && lib=1
+    missing=$(awk -v lib=$lib '
+        /^ *<ClCompile>\r?$/ { block = "compile"; cfg = 0; ncompile++ }
+        /^ *<Link>\r?$/     { block = (lib ? "" : "link"); cfg = 0; if (!lib) nlink++ }
+        block != "" && /<AdditionalOptions>.*\/guard:cf/ { cfg = 1 }
+        /^ *<\/(ClCompile|Link)>\r?$/ { if (block != "" && !cfg) print block; block = "" }
+        END { if (ncompile == 0) print "compile"; if (!lib && nlink == 0) print "link" }' "$proj" | sort -u | tr '\n' ' ')
+    if [ -n "$missing" ] ; then
+        fail "$name: /guard:cf missing from a ${missing% } block"
+    fi
+    if [ $lib = 0 ] ; then
+        nocet=$(awk '
+            /^ *<Link>\r?$/ { on = 1; cet = 0 }
+            on && /<AdditionalOptions>.*\/CETCOMPAT/ { cet = 1 }
+            /^ *<\/Link>\r?$/ { if (on && !cet) n++; on = 0 }
+            END { print n + 0 }' "$proj")
+        [ "$nocet" != 0 ] && fail "$name: $nocet link blocks lack /CETCOMPAT"
+        grep -q '<LinkIncremental>true</LinkIncremental>' "$proj" && fail "$name: incremental link with /guard:cf"
+    fi
+done
+
+#
+#   The automatic-variable initialisation probe must be defined in every makefile that uses it
+#
+for mk in "${makefiles[@]}" ; do
+    if grep -q 'IOTO_AUTO_VAR_INIT)' "$mk" && ! grep -q '^IOTO_AUTO_VAR_INIT = ' "$mk" ; then
+        fail "${mk#"$ROOT"/}: uses \$(IOTO_AUTO_VAR_INIT) without defining its probe"
     fi
 done
 

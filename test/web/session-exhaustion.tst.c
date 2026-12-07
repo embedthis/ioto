@@ -1,14 +1,8 @@
 /*
     session-exhaustion.tst.c - Anonymous traffic must not lock out logins
 
-    Sessions are created before authentication: webAddSecurityToken creates one to hand an anonymous
-    client an XSRF token. If unauthenticated sessions can fill the table, a stream of anonymous GETs
-    denies the login path to everyone - a remote, unauthenticated denial of service against the one
-    function that matters most.
-
-    When the table is full a new session must still be creatable by evicting the least recently used
-    session that has not authenticated. A session that has authenticated must never be evicted this
-    way.
+    When the table is full a new session evicts the least recently used anonymous session. An
+    authenticated session is never evicted this way.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -22,14 +16,8 @@
 static char *HTTPS;
 
 /*
-    Comfortably more anonymous sessions than web.json5's configured limit (200), so the table is
-    driven past full rather than merely up to it.
-
-    The flood reuses a single keep-alive connection. The client does not replay Set-Cookie, so each
-    request still creates a fresh session, but the server sees two connections rather than several
-    hundred. That matters: this suite shares one server with every other test, and opening hundreds
-    of connections starves them of the configured connection limit and fails them for reasons that
-    have nothing to do with what they assert.
+    More anonymous sessions than web.json5's limit (200). The flood reuses one keep-alive connection
+    so other tests sharing the server are not starved of connections.
  */
 #define FLOOD 250
 
@@ -37,7 +25,7 @@ static char *HTTPS;
 
 /*
     Drive the session table past its limit with anonymous requests, then confirm a fresh anonymous
-    client can still obtain a session. Before the fix this returned 429 once the table filled.
+    client can still obtain a session.
  */
 static void testAnonymousFloodDoesNotDenyService(void)
 {

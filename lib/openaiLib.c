@@ -72,6 +72,31 @@ PUBLIC void openaiTerm(void)
 }
 
 /*
+    Return a non-empty response object or NULL. Mark non-200 responses as errors for callers.
+ */
+static Json *checkResponse(Url *up)
+{
+    Json  *response;
+    cchar *body;
+    char  message[64];
+    int   status;
+
+    if ((body = urlGetResponse(up)) == NULL || (response = jsonParse(body, 0)) == NULL) {
+        return NULL;
+    }
+    if (jsonGetType(response, 0, 0) != JSON_OBJECT || jsonGetLength(response, 0, 0) == 0) {
+        jsonFree(response);
+        return NULL;
+    }
+    status = urlGetStatus(up);
+    if (status != 200 && !jsonGet(response, 0, "error", 0)) {
+        jsonSet(response, 0, "error.type", "openai_http_error", JSON_STRING);
+        jsonSet(response, 0, "error.message", SFMT(message, "HTTP status %d", status), JSON_STRING);
+    }
+    return response;
+}
+
+/*
     Chat Completion API
     Default model gpt-4o-mini
  */
@@ -96,9 +121,7 @@ PUBLIC Json *openaiChatCompletion(Json *props)
     url = sfmt("%s/chat/completions", openai->endpoint);
     up = urlAlloc(0);
     urlFetch(up, "POST", url, data, 0, "%s", openai->headers);
-    if (urlGetResponse(up)) {
-        response = jsonParse(urlGetResponse(up), 0);
-    }
+    response = checkResponse(up);
     if (!response) {
         rDebug("openai", "Failed to submit request to OpenAI: %s", urlGetError(up));
     } else {
@@ -137,7 +160,7 @@ PUBLIC Json *openaiResponses(Json *props, OpenAIAgent agent, void *arg)
     if (!jsonGet(request, 0, "truncation", 0)) {
         jsonSet(request, 0, "truncation", "auto", JSON_STRING);
     }
-    /* Limit tool turns and calls to prevent an unbounded callback loop. */
+    //  Limit tool turns and calls to prevent an unbounded callback loop
     response = NULL;
     budget = openai->maxToolCalls;
     for (turns = 0; request; turns++) {
@@ -160,7 +183,7 @@ PUBLIC Json *openaiResponses(Json *props, OpenAIAgent agent, void *arg)
         rFree(data);
 
         jsonFree(response);
-        response = urlGetResponse(up) ? jsonParse(urlGetResponse(up), 0) : NULL;
+        response = checkResponse(up);
         if (!response) {
             rTrace("openai", "Failed to submit request to OpenAI: %s", urlGetError(up));
             jsonFree(request);
@@ -169,6 +192,7 @@ PUBLIC Json *openaiResponses(Json *props, OpenAIAgent agent, void *arg)
         }
         urlFree(up);
         if (jsonGet(response, 0, "error", 0)) {
+            //  Error responses (including a non-200 status) never dispatch agent callbacks
             jsonFree(request);
             break;
         }

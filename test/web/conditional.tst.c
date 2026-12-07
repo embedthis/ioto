@@ -17,9 +17,7 @@ static char *WRITE_PATH;
 /************************************ Code ************************************/
 
 /*
-    Give this test its own writable document. A suite-global fixture can be absent or carry content
-    from another run, especially when two suites share a document tree. The upload directory is
-    disposable, and the process id keeps concurrent test processes from naming the same file.
+    Give this test its own writable document. The process id keeps concurrent runs apart.
  */
 static bool createWriteFixture(void)
 {

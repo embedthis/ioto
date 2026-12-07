@@ -1,13 +1,9 @@
 /*
     web.json5 - Web server configuration for a sample built on the Ioto agent
 
-    Top-level keys, NOT wrapped in "web: { }". This sample links the agent (ioStart/ioStop), and
-    the agent's loader blends this file *under* "web", so every key here becomes web.<key>. A
-    "web:" wrapper lands the configuration at web.web.* where nothing reads it - the server then
-    starts with no routes at all and serves the whole documents tree unauthenticated.
-
-    The standalone "bin/web" command is the other consumer and does want the wrapper; see
-    test/web/web.json5 for that shape.
+    Top-level keys, NOT wrapped in "web: { }". The agent blends this file under "web", so a "web:"
+    wrapper would land at web.web.* where nothing reads it, leaving the server with no routes and the
+    whole documents tree unauthenticated. The standalone "web" command does use the wrapper.
 
     No account ships with this sample. Create one with the password command from the Ioto build
     and add its output to "users" below:

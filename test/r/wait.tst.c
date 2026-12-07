@@ -221,10 +221,7 @@ static void testEarlyReturn(void)
     effect is bound to a local before it is asserted.
  */
 
-/*
-    The notifier descriptor. An embedder integrating the runtime into another event loop selects
-    on it, so it must be a real descriptor for the whole life of the runtime.
- */
+//  An embedder's event loop selects on the notifier descriptor, so it must stay valid for the runtime's life
 static void testWaitFd(void)
 {
     int fd, again;
@@ -233,9 +230,7 @@ static void testWaitFd(void)
 #if ME_EVENT_NOTIFIER == R_EVENT_KQUEUE || ME_EVENT_NOTIFIER == R_EVENT_EPOLL
     ttrue(fd >= 0);
 
-    /*
-        Stable - an embedder registers it once.
-     */
+    //  Stable: an embedder registers it once
     again = rGetWaitFd();
     teqi(again, fd);
 #else
@@ -264,9 +259,7 @@ static void testWaitMaskTransitions(void)
     rSetWaitMask(wp, R_READABLE, 0);
     teqi((int) wp->mask, R_READABLE);
 
-    /*
-        The same mask again is a no-op, not a duplicate registration.
-     */
+    //  The same mask again is a no-op, not a duplicate registration
     rSetWaitMask(wp, R_READABLE, 0);
     teqi((int) wp->mask, R_READABLE);
 
@@ -276,15 +269,11 @@ static void testWaitMaskTransitions(void)
     rSetWaitMask(wp, 0, 0);
     teqi((int) wp->mask, 0);
 
-    /*
-        And back on again after being cleared.
-     */
+    //  And back on again after being cleared
     rSetWaitMask(wp, R_WRITABLE, 0);
     teqi((int) wp->mask, R_WRITABLE);
 
-    /*
-        A null wait object is ignored rather than dereferenced.
-     */
+    //  A null wait object is ignored rather than dereferenced
     rSetWaitMask(NULL, R_READABLE, 0);
 
     rFreeWait(wp);
@@ -298,9 +287,7 @@ static void waitBlockFiber(void *arg)
     RWait *wp = (RWait*) arg;
     int   mask;
 
-    /*
-        Block until something resumes this fiber. rFreeWait must be that something.
-     */
+    //  Block until rFreeWait resumes this fiber
     mask = rWaitForIO(wp, R_READABLE, rGetTicks() + 10 * TPS);
     freedMask = mask;
     freedRan = 1;
@@ -330,9 +317,7 @@ static void testFreeWaitResumesFiber(void)
     tnotnull(fiber);
     rStartFiber(fiber, NULL);
 
-    /*
-        Let it reach the wait.
-     */
+    //  Let it reach the wait
     rSleep(50);
     teqi(freedRan, 0);
 

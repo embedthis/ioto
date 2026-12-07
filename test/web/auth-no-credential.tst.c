@@ -66,8 +66,7 @@ static int sendOne(RSocket *sp, cchar *request, char *head, size_t headSize)
 }
 
 /*
-    Answer a fresh Digest challenge for "username" with an empty HA1 - the credential nobody was
-    ever issued.
+    Answer a fresh Digest challenge for "username" with an empty HA1, a credential never issued.
  */
 static int emptyHa1Request(cchar *username)
 {

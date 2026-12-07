@@ -327,13 +327,10 @@ void uctx_trampoline(void)
     3. swapcontext: Signals target to resume, then blocks until re-signaled
     4. freecontext: Signals task to terminate and cleans up semaphores
 
-    A terminated task never resumes the fiber's code. It exits from wherever it is blocked, so a
-    context that is torn down behaves as it does on the native backends: it simply never runs again.
+    A torn-down task exits from wherever it is blocked and never resumes the fiber's code.
 
-    Per-fiber memory: each child context is a FreeRTOS task whose stack (the requested stack size)
-    and TCB are allocated from the FreeRTOS heap, plus three semaphores. On ESP-IDF that is internal
-    RAM. Approximate cost: stack + sizeof(StaticTask_t) + 3 * sizeof(StaticSemaphore_t) + heap
-    overhead. Callers that bound the number of fibers must budget for this.
+    Each child task's stack and TCB come from the FreeRTOS heap (internal RAM on ESP-IDF), plus three
+    semaphores. See uctx_makecontext in uctx.h for the per-fiber cost.
 */
 
     #include <stdio.h>
@@ -349,9 +346,8 @@ void uctx_trampoline(void)
 #endif
 
 /*
-    Size of the unit in which xTaskCreate expects usStackDepth to be expressed.
-    ESP-IDF documents usStackDepth as a byte count. Vanilla FreeRTOS documents it as a count of
-    StackType_t words. Ports with other semantics can override this.
+    Unit of xTaskCreate usStackDepth: bytes on ESP-IDF, StackType_t words on vanilla FreeRTOS.
+    Ports with other semantics can override this.
  */
 #ifndef UCTX_STACK_UNIT
     #if ESP32
@@ -404,9 +400,8 @@ static int uctx_wait_until(uctx_t *ucp, uctx_predicate_fn predicate)
 }
 
 /*
-    Signal a context to resume execution.
-    Sets the resumed flag, and the done flag when the context is being torn down, then signals the
-    condition semaphore. Both flags are set under the mutex the waiter tests them under.
+    Signal a context to resume, setting done as well when it is being torn down.
+    Both flags are set under the mutex the waiter tests them under.
 */
 static int uctx_signal_resume(uctx_t *ucp, int done)
 {
@@ -473,10 +468,7 @@ int uctx_makecontext(uctx_t *ucp, void (*entry)(void), int argc, ...)
             ucp->args[i] = va_arg(args, void*);
         }
         va_end(args);
-        /*
-            Posted by the task as its last act, so uctx_freecontext can wait for the task to be
-            finished with this context before the caller releases the memory holding it.
-         */
+        //  Posted by the task as its last act so uctx_freecontext can wait before ucp is released
         if ((ucp->exited = xSemaphoreCreateBinary()) == NULL) {
             vSemaphoreDelete(ucp->cond);
             vSemaphoreDelete(ucp->mutex);
@@ -575,7 +567,7 @@ void uctx_freecontext(uctx_t *ucp)
     }
     if (ucp->exited && ucp->task != xTaskGetCurrentTaskHandle()) {
         uctx_signal_resume(ucp, 1);
-        //  Wait for the task to finish with the context before releasing what lives inside it
+        //  Wait for the task to finish with the context
         xSemaphoreTake(ucp->exited, portMAX_DELAY);
     }
     ucp->done = 1;
@@ -1484,6 +1476,10 @@ int uctx_makecontext(uctx_t *ucp, void (*entry)(void), int argc, ...)
 {
     va_list args;
 
+    //  Done until fully created, so uctx_freecontext ignores a context whose creation failed
+    ucp->resumed = 0;
+    ucp->done = 1;
+
     if (pthread_mutex_init(&ucp->mutex, NULL) != 0) {
         return -1;
     }
@@ -1491,7 +1487,6 @@ int uctx_makecontext(uctx_t *ucp, void (*entry)(void), int argc, ...)
         pthread_mutex_destroy(&ucp->mutex);
         return -1;
     }
-    ucp->resumed = 0;
     ucp->done = 0;
 
     if (entry) {
@@ -1501,11 +1496,9 @@ int uctx_makecontext(uctx_t *ucp, void (*entry)(void), int argc, ...)
             ucp->args[i] = va_arg(args, void*);
         }
         va_end(args);
-        /*
-            The thread must remain joinable. uctx_freecontext joins it so that the caller can free
-            the memory holding this context as soon as uctx_freecontext returns.
-         */
+        //  Keep joinable: uctx_freecontext joins it before the caller frees the context
         if (pthread_create(&ucp->thread, NULL, (void*) uctx_thread_wrapper, ucp) != 0) {
+            ucp->done = 1;
             pthread_cond_destroy(&ucp->cond);
             pthread_mutex_destroy(&ucp->mutex);
             return -1;
@@ -1526,9 +1519,7 @@ static void *uctx_thread_wrapper(uctx_t *ucp)
 
     ucp->uc_stack.ss_sp = &base;
 
-    /*
-        Wait to be resumed, or to be terminated before ever running
-     */
+    //  Wait to be resumed, or to be terminated before ever running
     pthread_mutex_lock(&ucp->mutex);
     while (!ucp->resumed && !ucp->done) {
         if (pthread_cond_wait(&ucp->cond, &ucp->mutex) != 0) {
@@ -1568,16 +1559,13 @@ int uctx_swapcontext(uctx_t *from, uctx_t *to)
     }
     to->resumed = 1;
     if (pthread_cond_signal(&to->cond) != 0) {
-        //  Must not return holding the mutex - uctx_freecontext would then block on it forever
+        //  Must not return holding the mutex: uctx_freecontext would block on it forever
         pthread_mutex_unlock(&to->mutex);
         return -1;
     }
     pthread_mutex_unlock(&to->mutex);
 
-    /*
-        Wait to be resumed, unless this context is being torn down. Both flags are tested under the
-        mutex that uctx_freecontext sets them under.
-     */
+    //  Wait to be resumed unless being torn down. Flags are tested under the mutex freecontext sets them under.
     pthread_mutex_lock(&from->mutex);
     while (!from->resumed && !from->done) {
         if (pthread_cond_wait(&from->cond, &from->mutex) != 0) {
@@ -1589,7 +1577,7 @@ int uctx_swapcontext(uctx_t *from, uctx_t *to)
     pthread_mutex_unlock(&from->mutex);
 
     if (done) {
-        //  Torn down while blocked here: exit without running any more of the context's code
+        //  Torn down while blocked: exit without running more of the context's code
         pthread_exit(NULL);
     }
     return 0;

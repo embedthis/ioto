@@ -3,13 +3,8 @@
 #   app-relink.tst.sh - An app binary is relinked when libioto.a changes
 #
 #   The apps link libioto.a from another premake workspace, so their generated makefiles carry no
-#   dependency on it. Without one, "make" rebuilt the library and left ioto-unit, ioto-http and
-#   ioto-blank running the old code, and a test could pass against code no longer in the tree.
-#
-#   Nothing is built or touched. A dry run of the top-level "make apps" shows the link dependency
-#   it hands each app's makefile; "make -n -W libioto.a" then asks that makefile what it would do
-#   were the library newer, and every app must answer that it would relink. (-W is not passed to
-#   sub-makes, so it cannot be asked of the top-level make directly.)
+#   dependency on it unless the top-level Makefile supplies one. "make -n -W libioto.a" asks each app
+#   makefile whether it would relink (-W is not passed to sub-makes, so the top-level make cannot be asked).
 #
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

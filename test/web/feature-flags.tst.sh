@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
 #   Compile out TLS, Digest, HTTP auth, sessions and uploads in scratch builds. Configurations or requests
 #   requiring missing features must fail without downgrade.
+#
+#   Runs in the web module (test/) against src/, and in the agent's vendored copy (test/web/) against the
+#   agent's amalgamation in lib/, so the code the agent ships is built with each feature compiled out.
 set -u
 
 PORT=4979
 DIR=tmp/feature-flags
 SRC=../src
+AGENT=../..
 
 CC=${CC:-cc}
-[ -f "$SRC/mains/web.c" ] || { echo "SKIP: needs the web module source tree" ; exit 77 ; }
+#   A vendor-supported OpenSSL 3.0 build passes -DME_R_TLS_VENDOR_OPENSSL=1 here, as make does
+CPPFLAGS=${CPPFLAGS:-}
+if [ -f "$SRC/mains/web.c" ] ; then
+    LAYOUT=module
+elif [ -f "$AGENT/src/cmds/web.c" ] && [ -f "$AGENT/lib/webLib.c" ] ; then
+    LAYOUT=agent
+else
+    echo "SKIP: needs the web module source tree or the agent amalgamation" ; exit 77
+fi
 command -v "$CC" >/dev/null 2>&1 || { echo "SKIP: no C compiler" ; exit 77 ; }
 command -v curl >/dev/null 2>&1 || { echo "SKIP: curl is not on PATH" ; exit 77 ; }
 case "$(uname -s)" in
@@ -24,12 +36,33 @@ echo secret > "$DIR/site/admin/index.html"
 buildWeb() {
     local out=$1
     shift
-    "$CC" -O0 -w -DME_VERSION='"0.0.0"' -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=0 "$@" \
-        -I$SRC -I$SRC/osdep -I$SRC/r -I$SRC/uctx -I$SRC/json -I$SRC/crypt -I$SRC/url -I$SRC/websock \
-        -I/opt/homebrew/include -L/opt/homebrew/lib -o "$out" $SRC/mains/web.c $SRC/*.c \
-        $SRC/r/rLib.c $SRC/uctx/uctxLib.c $SRC/uctx/uctxAssembly.S $SRC/json/jsonLib.c \
-        $SRC/crypt/cryptLib.c $SRC/url/urlLib.c $SRC/websock/websockLib.c \
-        -lm -lpthread -ldl -lssl -lcrypto > "$out.build.log" 2>&1
+    if [ "$LAYOUT" = module ] ; then
+        "$CC" -O0 -w -DME_VERSION='"0.0.0"' -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=0 $CPPFLAGS "$@" \
+            -I$SRC -I$SRC/osdep -I$SRC/r -I$SRC/uctx -I$SRC/json -I$SRC/crypt -I$SRC/url -I$SRC/websock \
+            -I/opt/homebrew/include -L/opt/homebrew/lib -o "$out" $SRC/mains/web.c $SRC/*.c \
+            $SRC/r/rLib.c $SRC/uctx/uctxLib.c $SRC/uctx/uctxAssembly.S $SRC/json/jsonLib.c \
+            $SRC/crypt/cryptLib.c $SRC/url/urlLib.c $SRC/websock/websockLib.c \
+            -lm -lpthread -ldl -lssl -lcrypto > "$out.build.log" 2>&1
+    else
+        "$CC" -O0 -w -DME_VERSION='"0.0.0"' -DME_DEBUG=1 -DME_WEB_TEST_ACTIONS=0 -DME_HTTP_SENDFILE=0 $CPPFLAGS "$@" \
+            -I$AGENT/include -I/opt/homebrew/include -L/opt/homebrew/lib -o "$out" $AGENT/src/cmds/web.c \
+            $AGENT/lib/rLib.c $AGENT/lib/uctxLib.c $AGENT/lib/uctxAssembly.S $AGENT/lib/jsonLib.c \
+            $AGENT/lib/cryptLib.c $AGENT/lib/urlLib.c $AGENT/lib/websockLib.c $AGENT/lib/webLib.c \
+            -lm -lpthread -ldl -lssl -lcrypto > "$out.build.log" 2>&1
+    fi
+}
+
+#   hasPasswordHelpers name: application logins use the stored-password helpers without HTTP authentication
+hasPasswordHelpers() {
+    local name=$1 sym missing=""
+    for sym in webCheckPassword webVerifyUserPassword webHashPassword webHash ; do
+        nm "$DIR/$name" 2>/dev/null | grep -Eq " T _?${sym}\$" || missing="$missing $sym"
+    done
+    if [ -n "$missing" ] ; then
+        echo "✗ $name: stored-password helpers missing:$missing"
+        return 1
+    fi
+    echo "✓ $name: stored-password helpers are defined"
 }
 
 #   writeConfig file listen authType
@@ -98,6 +131,7 @@ SSL="-DME_COM_SSL=1 -DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0"
 if ! buildWeb "$DIR/web-noauth" -DME_WEB_HTTP_AUTH=0 $SSL ; then
     echo "✗ ME_WEB_HTTP_AUTH=0 build failed" ; cat "$DIR/web-noauth.build.log" ; status=1
 else
+    hasPasswordHelpers web-noauth || status=1
     writeConfig "$DIR/noauth.json5" "http://127.0.0.1:$PORT" basic
     expectRefused web-noauth noauth.json5 "http://127.0.0.1:$PORT/admin/index.html" || status=1
 fi
@@ -107,6 +141,7 @@ if ! buildWeb "$DIR/web-nobcrypt" -DME_CRYPT_BCRYPT=0 $SSL ; then
     echo "✗ ME_CRYPT_BCRYPT=0 build failed" ; cat "$DIR/web-nobcrypt.build.log" ; status=1
 else
     echo "✓ web-nobcrypt: builds without bcrypt"
+    hasPasswordHelpers web-nobcrypt || status=1
     writeConfig "$DIR/nobcrypt.json5" "http://127.0.0.1:$PORT" basic
     expectRefused web-nobcrypt nobcrypt.json5 "http://127.0.0.1:$PORT/admin/index.html" || status=1
 fi

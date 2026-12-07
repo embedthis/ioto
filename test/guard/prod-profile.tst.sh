@@ -2,10 +2,9 @@
 #
 #   prod-profile.tst.sh - A plain build is the release configuration an integrator ships
 #
-#   The build configuration is the OPTIMIZE make variable and nothing else: one libioto.a serves
-#   every app, so no app's ioto.json5 profile can select it. An "optimize" key in ioto.json5 once
-#   claimed to, was read by nothing, and every default build path built debug. Check the defaults
-#   the Makefile, make.bat and the promote build actually use, and that the unread key is gone.
+#   The build configuration is the OPTIMIZE make variable alone: one libioto.a serves every app, so
+#   ioto.json5 cannot select it. Check the defaults the Makefile, make.bat and the promote build use,
+#   and that ioto.json5 carries no unread "optimize" key.
 #
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

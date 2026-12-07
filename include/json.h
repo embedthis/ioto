@@ -438,9 +438,12 @@ PUBLIC int jsonBlend(Json *dest, int did, cchar *dkey, const Json *src, int sid,
 
 /**
     Clone a json object
+    @description Makes a faithful deep copy of the tree, node for node, in time linear in its size.
+        Duplicate property names in the source are preserved.
     @param src Input json object
     @param flags Reserved, set to zero.
-    @return The copied JSON tree, or NULL if cloning fails (including exceeding the blend recursion limit).
+    @return The copied JSON tree, or NULL if an object or array is nested more than ME_JSON_MAX_RECURSION levels
+        below the root.
         Caller must free the copied tree with #jsonFree.
     @stability Evolving
  */
@@ -776,6 +779,36 @@ PUBLIC Json *jsonParseString(cchar *text, char **errorMsg, int flags);
     @stability Evolving
  */
 PUBLIC int jsonRemove(Json *obj, int nid, cchar *key);
+
+/**
+    Callback deciding whether jsonRemoveIf removes a child
+    @param arg User argument passed to jsonRemoveIf
+    @param json JSON object being filtered
+    @param node Child node under consideration
+    @param nid Child node ID. The child and its descendants are intact and may be read relative to this ID.
+    @return True to remove the child and its subtree.
+    @stability Evolving
+ */
+typedef bool (*JsonRemoveProc)(void *arg, Json *json, JsonNode *node, int nid);
+
+/**
+    Remove the children of a node selected by a callback
+    @description Calls proc for each immediate child of the node and removes every child for which it returns true.
+    All removals are made in a single pass over the node array, so removing many properties costs time linear in
+    the size of the tree. Removing children one at a time with jsonRemove costs time proportional to the tree size
+    per removal. The callback must not modify the tree, and must only read the child it is given and that child's
+    descendants: nodes before the child may already have been moved.
+    @param json Parsed JSON object returned by jsonParse
+    @param nid Base node ID from which to search for key. Set to zero for the top level.
+    @param key Property name of the object or array whose children are filtered. May include ".".
+        Set to NULL to filter the children of nid itself.
+    @param proc Callback returning true for each child to remove.
+    @param arg User argument passed to proc.
+    @return Returns the number of children removed, otherwise a negative error code. A locked JSON object
+        returns an error.
+    @stability Evolving
+ */
+PUBLIC int jsonRemoveIf(Json *json, int nid, cchar *key, JsonRemoveProc proc, void *arg);
 
 /**
     Save a JSON object to a filename

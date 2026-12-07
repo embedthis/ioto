@@ -454,9 +454,13 @@ PUBLIC ssize webWriteValidatedItems(Web *web, RList *items, cchar *sigKey);
         failures within web.auth.failurePeriod receives HTTP 429 until the period ends. This limit is shared
         with HTTP Basic and Digest authentication.
         \n\n
-        The agent installs this routine at web.auth.login. It then also watches the User table: when a user's
-        role changes or the user is removed, the cached user and all its sessions are dropped, so the change
-        takes effect immediately and the next login carries the role the database holds.
+        The agent installs this routine at web.auth.login. It also watches the User table, from startup when
+        web.auth.login is set and from the first login otherwise: when a user's
+        role, username or password changes or the user is removed, the cached user and all its sessions are
+        dropped, so the change takes effect immediately and the next login carries what the database holds.
+        Sessions that application code creates by calling webLogin directly are dropped when the user is
+        removed, renamed or changes role, but a password change cannot be detected for them: call
+        webRemoveUser after changing such a user's password.
         To install it yourself, use: webAddAction(host, "/api/public/login", webLoginUser, NULL);
     @param web Web object
     @stability Evolving

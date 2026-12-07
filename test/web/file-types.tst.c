@@ -1,13 +1,8 @@
 /*
     file-types.tst.c - Only regular files may be served
 
-    open() on a FIFO with no writer blocks until one appears. It is a plain blocking syscall, not
-    a fiber-aware one, so on a single-threaded event loop it stalls every fiber and every
-    connection. One unauthenticated GET for a FIFO in the document root took the whole server
-    down and kept it down.
-
-    The containment and spelling checks cannot help - they run after the open, by which time the
-    process is already blocked. The gate has to be the open itself.
+    open() on a FIFO with no writer blocks the single-threaded event loop, so the type must be gated at
+    the open itself.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -23,8 +18,7 @@ static char *HTTPS;
 /************************************ Code ************************************/
 
 /*
-    The second assertion is the finding. Before the fix the FIFO request never returned and the
-    ordinary request that followed it never returned either.
+    A FIFO request must return promptly and leave the server serving.
  */
 static void testFifoDoesNotWedgeServer(void)
 {

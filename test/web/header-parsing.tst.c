@@ -1,12 +1,8 @@
 /*
     header-parsing.tst.c - Request line, header and body limit handling on the wire
 
-    A client library only sends well-formed requests, so these drive the parser directly over raw
-    sockets: malformed request lines and header blocks, conflicting or oversize framing headers,
-    malformed conditional and range headers, and the headers whose effect is only visible in the
-    response. A malformed header block is dropped by closing the connection without a response,
-    which is deliberate: it costs an attacker a connection and gives nothing back. A malformed
-    request line is answered with a 400 and then closed, so a legitimate client learns why.
+    Drives the parser over raw sockets. A malformed header block is dropped without a response; a
+    malformed request line is answered with a 400 and then closed.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -260,7 +256,7 @@ static void testLastEventIdSeedsEvents(void)
     teqi(status, 200);
     tcontains(buf, "id: 1\n");
 
-    //  The largest id does not overflow when the next event is numbered (UBSan: bin/sanitize.sh)
+    //  The largest id does not overflow when the next event is numbered
     status = request("GET /test/event?count=2 HTTP/1.1\r\nHost: x\r\nLast-Event-ID: 9223372036854775807\r\n"
                      "Connection: close\r\n\r\n", buf, sizeof(buf));
     teqi(status, 200);

@@ -1,11 +1,7 @@
 {
     /*
-        The agent group. Tests of the agent's own web helpers (src/webserver.c) against the
-        assembled agent, on their own ports and started the same way as test/soak.
-
-        MallocScribble (macOS) and MALLOC_PERTURB_ (glibc) fill freed memory, so a response that
-        sends from a freed buffer carries visibly wrong bytes rather than a stale copy that
-        happens to match.
+        The agent's own web helpers, tested against the assembled agent on their own ports.
+        MallocScribble and MALLOC_PERTURB_ fill freed memory so a send from a freed buffer shows wrong bytes.
      */
     inherit: ['compiler', 'environment'],
     environment: {

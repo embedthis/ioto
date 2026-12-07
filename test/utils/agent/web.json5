@@ -1,13 +1,9 @@
 /*
     web.json5 - Web server configuration template for the scenario groups (test/soak, test/stress)
 
-    agent-prep.sh writes this to <group>/state/config/web.json5 with @HTTP@ and @HTTPS@ replaced
-    by the group's TM_HTTP and TM_HTTPS endpoints, so the ports live in one place: the group's
-    testme.json5.
-
-    The routes mirror apps/unit/web.json5 with what the fixtures need on top: the built-in login
-    and logout actions, a role-protected /api/user/ prefix, and a PUT-able /upload/ directory.
-    limits.sessions is deliberately small so the stress group can reach it.
+    agent-prep.sh substitutes @HTTP@ and @HTTPS@ from the group's TM_HTTP and TM_HTTPS. Routes mirror
+    apps/unit/web.json5 plus login/logout, a role-protected /api/user/ prefix and a PUT-able /upload/.
+    limits.sessions is small so stress can reach it, and twice userSessions so two accounts fill it.
  */
 {
     auth: {
@@ -20,8 +16,7 @@
         },
         login: '/api/public/login',
         logout: '/api/user/logout',
-        //  TM_MAX_FAILURES from the group's testme.json5, else 0 (off). test/auth sets 5 to reach the
-        //  limit; the short period keeps one test's failures out of the next.
+        //  From TM_MAX_FAILURES, else 0 (off). The short period keeps one test's failures out of the next.
         maxFailures: '@MAX_FAILURES@',
         failurePeriod: '2secs',
         /*
@@ -42,6 +37,7 @@
         connections: '100',
         header: '10K',
         sessions: '20',
+        userSessions: '10',
         upload: '20MB',
         maxFrame: '100K',
         maxMessage: '100K',
@@ -49,6 +45,8 @@
     listen: ['@HTTP@', '@HTTPS@'],
     redirect: [{status: 302, from: '/old', to: '/index.html'}],
     routes: [
+        {match: '/api/public/upload', handler: 'action', upload: true},
+        {match: '/api/public/echo', handler: 'action', webSockets: true},
         {match: '/api/public/', handler: 'action'},
         {match: '/api/', handler: 'action', role: 'user'},
         {match: '/upload/', methods: ['DELETE', 'GET', 'PUT']},

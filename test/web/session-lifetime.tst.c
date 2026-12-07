@@ -1,16 +1,8 @@
 /*
     session-lifetime.tst.c - A session freed under an in-flight request must not be read
 
-    web->session was a borrowed pointer into host->sessions, and the three paths that free a
-    WebSession - logout (and so every login), expiry pruning and anonymous eviction - cannot see the
-    borrows held by requests already in flight. Ioto is cooperatively scheduled and a request yields
-    in webReadBody after the session has been resolved, so the session could be freed under it and
-    every later webGetSession would read and write freed memory.
-
-    Both cases park an authenticated request mid-body, free its session from another connection, and
-    then complete the body. Without the fix these are use-after-free reads, which is only reliably
-    visible under a sanitizer, so this test is written to be run by bin/sanitize.sh as well as
-    normally: it asserts the parked request still gets a well-formed response either way.
+    Parks an authenticated request mid-body, frees its session from another connection, then completes
+    the body. Most useful under a sanitizer; asserts a well-formed response either way.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

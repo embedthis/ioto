@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#   Reject TLS versions below OpenSSL 3.0/MbedTLS 3.6.7 and accept supported headers. Override locations with
+#   Reject TLS versions below OpenSSL 3.5/MbedTLS 3.6.7 and accept supported headers. Override locations with
 #   OPENSSL_OLD, OPENSSL_NEW and MBEDTLS_DIR.
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -f "$here/../src/r.c" ]; then
@@ -60,6 +60,31 @@ check_mbedtls() {
         refused || fail "mbedtls.c failed against MbedTLS $number, but not on the version floor: $(head -3 "$work/err.log")"
     fi
 }
+
+#   Simulate each OpenSSL series by forcing OPENSSL_VERSION_NUMBER after the header is read. 3.0 to 3.3 are out of
+#   upstream support and refused unless the vendor opt-in is defined.
+check_forced() {
+    dir=$1
+    [ -f "$dir/include/openssl/opensslv.h" ] || return 0
+    printf '#include <openssl/opensslv.h>\n#undef OPENSSL_VERSION_NUMBER\n#define OPENSSL_VERSION_NUMBER %sL\n' "$2" \
+        > "$work/force.h"
+    checked=$((checked + 1))
+    if compiles "$dir" "-DME_COM_OPENSSL=1 -DME_COM_MBEDTLS=0 $3 -include $work/force.h" "$openssl"; then
+        [ "$4" = accept ] || fail "openssl.c compiled with forced version $2 and no diagnostic"
+    else
+        [ "$4" = refuse ] || fail "openssl.c was refused with forced version $2: $(head -3 "$work/err.log")"
+        refused || fail "openssl.c failed with forced version $2, but not on the version floor: $(head -3 "$work/err.log")"
+    fi
+}
+
+forcedDir=${OPENSSL_NEW:-/opt/homebrew/opt/openssl}
+for v in 0x30000000 0x300000f0 0x30100000 0x30200000 0x30300000 0x30400000 ; do
+    check_forced "$forcedDir" $v "" refuse
+done
+for v in 0x30500000 0x30600000 ; do
+    check_forced "$forcedDir" $v "" accept
+done
+check_forced "$forcedDir" 0x300000f0 "-DME_R_TLS_VENDOR_OPENSSL=1" accept
 
 check_openssl "${OPENSSL_OLD:-/opt/homebrew/opt/openssl@1.1}" refuse
 check_openssl "${OPENSSL_NEW:-/opt/homebrew/opt/openssl}" accept

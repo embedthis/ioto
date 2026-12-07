@@ -67,9 +67,7 @@ static void lifecycle()
     state = rGetState();
     teqi(state, R_STOPPED);
 
-    /*
-        Restore, so nothing later in the file runs against a stopped runtime.
-     */
+    //  Restore, so nothing later in the file runs against a stopped runtime.
     rSetState(R_INITIALIZED);
     state = rGetState();
     teqi(state, R_INITIALIZED);
@@ -178,9 +176,7 @@ static void fileAccessors()
     rc = rAccessFile("data/no-such-file", R_OK);
     ttrue(rc < 0);
 
-    /*
-        rFlushFile on a real descriptor succeeds; on a closed one it reports the error.
-     */
+    //  rFlushFile on a real descriptor succeeds; on a closed one it reports the error.
     fd = open(path, O_RDWR, 0644);
     ttrue(fd >= 0);
     rc = rFlushFile(fd);
@@ -212,9 +208,7 @@ static void joinPaths()
     tmatch(buf, "dir/file");
 #endif
 
-    /*
-        A trailing separator on the left is not doubled.
-     */
+    //  A trailing separator on the left is not doubled.
     result = rJoinFileBuf(buf, sizeof(buf), "dir/", "file");
     tnotnull(result);
     tmatch(buf, "dir/file");
@@ -225,16 +219,12 @@ static void joinPaths()
     tmatch(buf, "dir\\file");
 #endif
 
-    /*
-        An absolute right-hand side replaces the left entirely.
-     */
+    //  An absolute right-hand side replaces the left entirely.
     result = rJoinFileBuf(buf, sizeof(buf), "dir", "/abs/file");
     tnotnull(result);
     tmatch(buf, "/abs/file");
 
-    /*
-        An empty or "." right-hand side leaves the path alone.
-     */
+    //  An empty or "." right-hand side leaves the path alone.
     result = rJoinFileBuf(buf, sizeof(buf), "dir", "");
     tnotnull(result);
     tmatch(buf, "dir");
@@ -246,9 +236,7 @@ static void joinPaths()
     tnotnull(result);
     tmatch(buf, "file");
 
-    /*
-        Too long to fit: NULL, not a truncated path.
-     */
+    //  Too long to fit: NULL, not a truncated path.
     result = rJoinFileBuf(tiny, sizeof(tiny), "directory", "filename");
     tnull(result);
 
@@ -277,16 +265,12 @@ static void directoryTokens()
     tmatch(result, "/var/cache/app/file.dat");
     rFree(result);
 
-    /*
-        A path with no token is returned unchanged.
-     */
+    //  A path with no token is returned unchanged.
     result = rGetFilePath("plain/path");
     tmatch(result, "plain/path");
     rFree(result);
 
-    /*
-        An unregistered token becomes a literal directory of that name.
-     */
+    //  An unregistered token becomes a literal directory of that name.
     result = rGetFilePath("@unknown/file");
     tmatch(result, "unknown/file");
     rFree(result);
@@ -294,9 +278,7 @@ static void directoryTokens()
     result = rGetFilePath(NULL);
     tnull(result);
 
-    /*
-        Re-registering a token replaces it.
-     */
+    //  Re-registering a token replaces it.
     rAddDirectory("cache", "/tmp/other");
     result = rGetFilePath("@cache/x");
     tmatch(result, "/tmp/other/x");
@@ -386,25 +368,19 @@ static void walkDirectory()
     makeFile(b, "two");
     makeFile(deep, "three");
 
-    /*
-        A literal pattern matches exactly one file.
-     */
+    //  A literal pattern matches exactly one file.
     resetWalk();
     rc = rWalkDir(tempDir, "one.txt", walkCallback, NULL, R_WALK_FILES);
     teqi(rc, 1);
     teqi(walkCount, 1);
 
-    /*
-        A wildcard matches by extension at one level.
-     */
+    //  A wildcard matches by extension at one level.
     resetWalk();
     rc = rWalkDir(tempDir, "*.txt", walkCallback, NULL, R_WALK_FILES);
     teqi(rc, 1);
     teqi(walkCount, 1);
 
-    /*
-        "**" descends. Both .txt files are found, at either depth.
-     */
+    //  "**" descends. Both .txt files are found, at either depth.
     resetWalk();
     rc = rWalkDir(tempDir, "**.txt", walkCallback, NULL, R_WALK_FILES);
     teqi(rc, 2);
@@ -424,50 +400,38 @@ static void walkDirectory()
     teqi(rc, 2);
     teqi(walkCount, 2);
 
-    /*
-        With neither flag, both are included.
-     */
+    //  With neither flag, both are included.
     resetWalk();
     rc = rWalkDir(tempDir, "*", walkCallback, NULL, 0);
     teqi(rc, 2);
     teqi(walkCount, 3);
 
-    /*
-        Relative results are reported without the walked prefix.
-     */
+    //  Relative results are reported without the walked prefix.
     resetWalk();
     rc = rWalkDir(tempDir, "one.txt", walkCallback, NULL, R_WALK_FILES | R_WALK_RELATIVE);
     teqi(rc, 1);
     teqi(walkCount, 1);
     tfalse(sstarts(walkLast, tempDir) != 0);
 
-    /*
-        A pattern that matches nothing is not an error.
-     */
+    //  A pattern that matches nothing is not an error.
     resetWalk();
     rc = rWalkDir(tempDir, "*.nomatch", walkCallback, NULL, R_WALK_FILES);
     teqi(rc, 0);
     teqi(walkCount, 0);
 
-    /*
-        A pattern with a directory prefix is split so the prefix joins the path.
-     */
+    //  A pattern with a directory prefix is split so the prefix joins the path.
     resetWalk();
     rc = rWalkDir(tempDir, "sub/*.txt", walkCallback, NULL, R_WALK_FILES);
     teqi(rc, 1);
     teqi(walkCount, 1);
 
-    /*
-        Depth-first ordering visits the child before its parent.
-     */
+    //  Depth-first ordering visits the child before its parent.
     resetWalk();
     rc = rWalkDir(tempDir, "**", walkCallback, NULL, R_WALK_DEPTH_FIRST);
     ttrue(rc >= 3);
     ttrue(walkCount >= 4);
 
-    /*
-        Bad arguments are rejected rather than walked.
-     */
+    //  Bad arguments are rejected rather than walked.
     rc = rWalkDir(NULL, "*", walkCallback, NULL, 0);
     teqi(rc, R_ERR_BAD_ARGS);
     rc = rWalkDir("", "*", walkCallback, NULL, 0);
@@ -477,9 +441,7 @@ static void walkDirectory()
     rc = rWalkDir(tempDir, "", walkCallback, NULL, 0);
     teqi(rc, R_ERR_BAD_ARGS);
 
-    /*
-        A missing directory is an error unless R_WALK_MISSING says otherwise.
-     */
+    //  A missing directory is an error unless R_WALK_MISSING says otherwise.
     resetWalk();
     rc = rWalkDir("data/no-such-directory", "*", walkCallback, NULL, R_WALK_MISSING);
     teqi(walkCount, 0);
@@ -537,13 +499,9 @@ static int countOpenFds(void)
 
 /*
     A callback that returns negative aborts the walk. The walk must report that error and must
-    release everything it holds - above all the open directory handle.
-
-    It did not. The three abort paths in dirWalk returned directly, past closeDirList and the
-    two frees, leaking a descriptor per level of recursion. rGetFilesEx's own callback returns
-    R_ERR_MEMORY when rAddItem fails, so this was reachable from shipped code; on a device with
-    a tiny descriptor limit, repeated aborts exhaust it. Found by sec-scan's clang-analyzer
-    pass (unix.Malloc on 'thisPat'), which saw the memory leak but not the descriptor.
+    release everything it holds, above all the open directory handle. rGetFilesEx's callback
+    aborts this way when rAddItem fails, so a leak per recursion level would exhaust a small
+    descriptor limit.
  */
 static void walkAbortReleasesHandles()
 {
@@ -561,17 +519,13 @@ static void walkAbortReleasesHandles()
         makeFile(path, "x");
     }
 
-    /*
-        The abort is reported to the caller rather than swallowed.
-     */
+    //  The abort is reported to the caller rather than swallowed.
     walkCount = 0;
     rc = rWalkDir(dir, "**.txt", abortCallback, NULL, R_WALK_FILES);
     teqi(rc, R_ERR_ABORTED);
     teqi(walkCount, 1);
 
-    /*
-        Repeat enough times that a leaked handle per walk would be unmistakable.
-     */
+    //  Repeat enough times that a leaked handle per walk would be unmistakable.
     before = countOpenFds();
     for (i = 0; i < 40; i++) {
         walkCount = 0;
@@ -612,17 +566,13 @@ static void matchPatterns()
     match = rMatchFile("file.txt", "file.?xt");
     ttrue(match);
 
-    /*
-        "*" matches an empty path as well as a non-empty one.
-     */
+    //  "*" matches an empty path as well as a non-empty one.
     match = rMatchFile("", "*");
     ttrue(match);
     match = rMatchFile("", "file.txt");
     tfalse(match);
 
-    /*
-        "**" matches zero or more directories.
-     */
+    //  "**" matches zero or more directories.
     ttrue(rMatchFile("a/b", "a/**/b"));
     ttrue(rMatchFile("a/x/y/b", "a/**/b"));
     tfalse(rMatchFile("a/x/y/c", "a/**/b"));

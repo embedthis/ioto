@@ -24,7 +24,7 @@ mkdir -p tmp site/upload state .test
 #   The server refuses to start unless its upload directory is private: owned by the server user
 #   and writable by no one else. On a build agent a new directory is neither, so make each parent
 #   private with inheritable entries. C's _mkdir inherits the parent's ACL, so everything the
-#   server and the tests create underneath - state/uploads, .test/upload-dir-<pid> - is private
+#   server and the tests create underneath (state/uploads, .test/upload-dir-<pid>) is private
 #   too, without the C code having to know about Windows ACLs.
 #
 #   Detected with uname, not ${OS}: the test runner builds its own environment for service
@@ -38,9 +38,8 @@ MINGW*|MSYS*|CYGWIN*)
     #   "/setowner" arrived as "C:/Program Files/Git/setowner". The switches carrying a colon
     #   survive that heuristic; the ones without it do not.
     #
-    #   One operation per invocation: combined with /grant, /inheritance:r was silently not
-    #   applied. And the entries to remove are explicit, not inherited - MSYS's mkdir writes a
-    #   POSIX-mode DACL of its own - so /inheritance:r has nothing to strip and they go by name.
+    #   One operation per invocation: combined with /grant, /inheritance:r is silently not
+    #   applied. MSYS's mkdir writes explicit entries, so they are removed by name.
     #
     #   Written to upload-acl.log because a prep script's output is not shown when it succeeds;
     #   setup.sh prints this file if the server then refuses to start.
@@ -82,10 +81,8 @@ if ! probe && occupied; then
 fi
 
 #
-#   Fixtures for the deny-by-default filename policy. Generated rather than tracked: a real ".git"
-#   directory under the document root would make git treat site/ as a nested repository and stop
-#   tracking everything in it, so the dot-directory case uses ".hidden" - the pattern that matches
-#   it, ".*", is the same one that refuses ".git".
+#   Fixtures for the deny-by-default filename policy. The dot-directory case uses ".hidden" since a
+#   real ".git" would make site/ a nested repository; the same ".*" pattern refuses both.
 #
 mkdir -p site/.hidden
 printf 'API_KEY=secret\n' > site/.env
@@ -96,9 +93,7 @@ printf 'sourcemap\n' > site/app.js.map
 printf 'secret\n' > site/x.secret
 
 #
-#   A FIFO in the document root. open() on it blocks until a writer appears, which on a
-#   single-threaded server stalls every connection - so the file handler must refuse a
-#   non-regular file rather than open it. Recreated each run; it is not tracked in git.
+#   A FIFO in the document root, which the file handler must refuse. Recreated each run.
 #
 rm -f site/wedge.fifo
 mkfifo site/wedge.fifo 2>/dev/null || true
@@ -110,10 +105,7 @@ mkfifo site/wedge.fifo 2>/dev/null || true
 #
 #
 #   A protected directory whose on-disk spelling differs from the route that guards it
-#   ({match: '/restricted/'}). On a case-folding file system a request for "/Restricted/..."
-#   missed the route and the file handler resolved it to exactly the file it asked for, so the
-#   protected body was served with a 200. Generated rather than tracked: a checkout on a
-#   case-folding file system cannot hold both spellings.
+#   ({match: '/restricted/'}). Generated because a case-folding checkout cannot hold both spellings.
 #
 mkdir -p site/Restricted
 printf 'restricted-body\n' > site/Restricted/secret.html

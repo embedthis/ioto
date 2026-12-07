@@ -1,11 +1,8 @@
 /*
     sig-refusals.tst.c - API signature validation refusals
 
-    The signature tests cover typed fields, roles and drops. These cover the refusals that guard
-    the validator itself: a body nested past the recursion limit, an undeclared query parameter in
-    strict mode, names the validator always hides, and the non-strict mode that admits an unknown
-    method and silently drops an undeclared field. The schema is generated here and served from
-    in-process hosts so the shared server's signatures are untouched.
+    Covers recursion depth, undeclared query parameters in strict mode, always-hidden names, and
+    non-strict mode. The schema is generated here and served from in-process hosts.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

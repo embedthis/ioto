@@ -1,5 +1,9 @@
 {
     inherit: ['compiler', 'environment'],
+    execution: {
+        //  hash-fntype builds the runtime amalgamation with a sanitizer, which takes over 30s on Windows
+        timeout: 120,
+    },
     services: {
         prep: './prep.sh',
         cleanup: './cleanup.sh',

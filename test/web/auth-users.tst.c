@@ -1,9 +1,7 @@
 /*
     auth-users.tst.c - Unit tests for the user, role and ability management API
 
-    These exercise webAddUser, webUpdateUser, webRemoveUser, webLookupUser, webUserCan and the
-    password hashing helpers directly against a WebHost, without an HTTP round trip. The role
-    hierarchy in web.json5 is: public, user['view','read'], admin['user','edit','delete'],
+    Role hierarchy in web.json5: public, user['view','read'], admin['user','edit','delete'],
     owner['admin','billing','manage'], super['owner','super-admin'].
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
@@ -197,7 +195,7 @@ static void testUpdateUser(WebHost *host)
     ttrue(webUserCan(user, "read"));
     tfalse(webUserCan(user, "edit"));
 
-    //  Passing the stored values back must not read them after they are freed (ASan: bin/sanitize.sh)
+    //  Passing the stored values back must not read them after they are freed
     ttrue(webUpdateUser(host, "frank", user->password, user->role));
     user = webLookupUser(host, "frank");
     tmatch(user->password, "newhash");
@@ -303,7 +301,7 @@ static void testPasswordHashing(WebHost *host)
 {
     char *sha, *md5, *again, *other;
 
-    //  The default algorithm is SHA-256 - 64 hex characters
+    //  The default algorithm is SHA-256: 64 hex characters
     sha = webHash("password", NULL);
     tnotnull(sha);
     teqz(slen(sha), 64);
@@ -317,7 +315,7 @@ static void testPasswordHashing(WebHost *host)
     tmatch(sha, again);
     rFree(again);
 
-    //  MD5 is supported for legacy digest interop - 32 hex characters
+    //  MD5 is supported for legacy digest interop: 32 hex characters
     md5 = webHash("password", "MD5");
     tnotnull(md5);
     teqz(slen(md5), 32);

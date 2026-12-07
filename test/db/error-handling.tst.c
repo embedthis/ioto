@@ -8,12 +8,7 @@
 
 #include    "testme.h"
 #include    "db.h"
-
-#if defined(__APPLE__)
-    #include    <malloc/malloc.h>
-#elif defined(__linux__)
-    #include    <malloc.h>
-#endif
+#include    "leak.h"
 
 /************************************ Code ************************************/
 
@@ -224,14 +219,12 @@ static void testSetupFailureLeak()
     Db      *db;
     CDbItem *item;
     char    *longId;
-    ssize   blockGrowth;
+    ssize   baseline, growth;
     int     i, iterations;
-#if defined(__APPLE__)
-    malloc_zone_t      *zone;
-    malloc_statistics_t baseline, after;
-#elif defined(__linux__)
-    struct mallinfo2   baseline, after;
-#endif
+
+    if (!leakCheckEnabled()) {
+        return;
+    }
 
     db = dbOpen("./db/error-handling-leak.db", "./schema.json", DB_OPEN_RESET);
     tnotnull(db);
@@ -241,12 +234,7 @@ static void testSetupFailureLeak()
     memset(longId, 'k', DB_MAX_KEY);
     longId[DB_MAX_KEY] = '\0';
 
-#if defined(__APPLE__)
-    zone = malloc_default_zone();
-    malloc_zone_statistics(zone, &baseline);
-#elif defined(__linux__)
-    baseline = mallinfo2();
-#endif
+    baseline = leakBytesInUse();
 
     for (i = 0; i < iterations; i++) {
         item = dbCreate(db, "NoSuchModel", DB_PROPS("id", "x"), NULL);
@@ -273,26 +261,15 @@ static void testSetupFailureLeak()
     }
     rFree(longId);
 
-#if defined(__APPLE__)
-    malloc_zone_statistics(zone, &after);
-    blockGrowth = (ssize) after.blocks_in_use - (ssize) baseline.blocks_in_use;
-    tinfo("setup failure leak check: baseline blocks=%u after blocks=%u growth=%lld", baseline.blocks_in_use,
-        after.blocks_in_use, (long long) blockGrowth);
-    ttrue(blockGrowth < (ssize) iterations);
-#elif defined(__linux__)
-    after = mallinfo2();
-    blockGrowth = (ssize) after.uordblks - (ssize) baseline.uordblks;
-    tinfo("setup failure leak check: baseline bytes=%zu after bytes=%zu growth=%lld", baseline.uordblks,
-        after.uordblks, (long long) blockGrowth);
-    ttrue(blockGrowth < (ssize) iterations * 96);
-#else
-    tinfo("Skipping setup failure leak check: no malloc statistics API for this platform");
-#endif
+    growth = leakBytesInUse() - baseline;
+    tinfo("setup failure leak check: baseline bytes=%lld growth=%lld", (long long) baseline, (long long) growth);
+    ttrue(growth < (ssize) iterations * 96);
     dbClose(db);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    leakCheckInit(argv);
     rInit(0, 0);
     rSetLog("stdout:all,!debug,!trace:all,!mbedtls", 0, 1);
 

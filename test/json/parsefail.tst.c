@@ -141,6 +141,52 @@ static void jsonMaxNodesTest()
     rFreeBuf(buf);
 }
 
+static void jsonTrailingRootTest()
+{
+    Json    *obj;
+    char    *error;
+    cchar   *texts[] = { "{\"a\":1}{\"b\":2}", "{}[]", "[]{}", "[1][2]", "{} {}" };
+    int     i;
+
+    //  A JSON text is one value: a second container after the root is refused in both modes
+    for (i = 0; i < (int) (sizeof(texts) / sizeof(texts[0])); i++) {
+        obj = jsonParseString(texts[i], &error, 0);
+        ttrue(obj == 0);
+        ttrue(scontains(error, "after the top-level value") != 0);
+        rFree(error);
+
+        obj = jsonParseString(texts[i], &error, JSON_STRICT_PARSE);
+        ttrue(obj == 0);
+        rFree(error);
+    }
+    //  Nested and sibling containers inside the root still parse
+    obj = parse("{a: {b: []}, c: [{}, []]}");
+    ttrue(obj != 0);
+    jsonFree(obj);
+}
+
+static void jsonUnicodeNulTest()
+{
+    Json    *obj;
+    char    *error;
+
+    //  A decoded NUL would truncate the C string value, so the escape is refused
+    obj = jsonParseString("{\"role\":\"admin\\u0000x\"}", &error, 0);
+    ttrue(obj == 0);
+    ttrue(scontains(error, "Invalid unicode NUL") != 0);
+    rFree(error);
+
+    obj = jsonParseString("{\"role\":\"\\u0000\"}", &error, JSON_STRICT_PARSE);
+    ttrue(obj == 0);
+    rFree(error);
+
+    //  Other control code points still decode
+    obj = parse("{\"v\":\"a\\u0001b\"}");
+    ttrue(obj != 0);
+    ttrue(smatch(jsonGet(obj, 0, "v", 0), "a\001b"));
+    jsonFree(obj);
+}
+
 int main(void)
 {
     rInit(0, 0);
@@ -150,6 +196,8 @@ int main(void)
     jsonBraceFailTest();
     jsonNumberSleuthTest();
     jsonMaxNodesTest();
+    jsonTrailingRootTest();
+    jsonUnicodeNulTest();
     rTerm();
     return 0;
 }

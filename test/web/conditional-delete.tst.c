@@ -1,11 +1,7 @@
 /*
     conditional-delete.tst.c - RFC 7232 preconditions on DELETE
 
-    conditional.tst.c covers If-Match on DELETE. These cover the remaining precondition paths:
-    If-Unmodified-Since, and a precondition naming a document that does not exist.
-
-    Each test works on a file it creates itself under /upload/, which is not tracked, so a failed
-    run cannot leave a tracked fixture deleted.
+    Each test works on a file it creates under /upload/, so a failed run cannot delete a tracked fixture.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

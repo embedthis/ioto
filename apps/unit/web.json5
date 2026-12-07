@@ -27,6 +27,8 @@
     listen: ['http://127.0.0.1:9090', 'https://127.0.0.1:4443'],
     redirect: [{status: 302, from: 'http://:9090', to: 'https://:4443'}],
     routes: [
+        {match: '/api/public/upload', handler: 'action', upload: true},
+        {match: '/api/public/echo', handler: 'action', webSockets: true},
         {match: '/api/public/', handler: 'action'},
         {match: '/api/', handler: 'action', role: 'user'},
         {match: '', handler: 'file', methods: ['GET', 'OPTIONS']},

@@ -1,14 +1,9 @@
 /*
     sig-drop.tst.c - The signature's field filter applies to requests, not only to responses
 
-    validateObject implemented "drop this field" as omission from the output buffer. On the response
-    path that buffer is the response, so the omission is a real filter. On the request path there is
-    no buffer - the handler reads web->vars and web->qvars directly - so every drop was a no-op and a
-    field the signature gated behind a role reached the handler exactly as the client sent it. That
-    is the documented mass-assignment control: role, isAdmin, owner and the like.
+    A dropped field must be removed from web->vars and web->qvars, not only from responses.
 
-    The schema is written here and served from an in-process host on port 4865, which this test uses
-    alone. The client is anonymous for the drop cases, so webCan("admin") is false.
+    In-process host on port 4865. The client is anonymous for the drop cases, so webCan("admin") is false.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

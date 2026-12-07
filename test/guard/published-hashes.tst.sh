@@ -2,10 +2,8 @@
 #
 #   published-hashes.tst.sh - The published "demo" password hashes must not ship anywhere in the tree
 #
-#   The 3.1 http template seeded admin, guest and super with the password "demo", and their hashes were
-#   published in the source distribution. Test fixtures kept carrying them after the template stopped,
-#   and test/ ships, so the archive still held a known administrative credential. Each hash is matched by
-#   its salt, which is unique to it.
+#   Earlier http templates seeded users with the password "demo" and published their hashes. Each hash
+#   is matched by its salt, which is unique to it.
 #
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SALTS='4oMqal5QuyBIslkR|9bK672CWJNqRGK7T|BYVWyfEQCG0Ypdwf'

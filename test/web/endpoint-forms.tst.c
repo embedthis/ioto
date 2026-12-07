@@ -16,8 +16,9 @@
 /************************************ Code ************************************/
 
 /*
-    Start a host on the endpoint with a route that redirects to a relative target, request it,
-    and return the Location the server built from its own host name.
+    Start a host on the endpoint with a route that redirects to a target naming only a scheme, request it,
+    and return the Location the server built from its own host name. A path-only target would be sent
+    relative and not name the host at all.
  */
 static bool locationFor(cchar *endpoint, int port, char *location, size_t size)
 {
@@ -28,7 +29,7 @@ static bool locationFor(cchar *endpoint, int port, char *location, size_t size)
     int     status;
 
     SFMT(config, "{ web: { documents: './site', listen: ['%s'], "
-         "routes: [ { match: '/r/', redirect: '/index.html' }, {} ] } }", endpoint);
+         "routes: [ { match: '/r/', redirect: 'http:///index.html' }, {} ] } }", endpoint);
     if ((host = startTestHost(config)) == 0) {
         tfail("Cannot start host on %s", endpoint);
         return 0;

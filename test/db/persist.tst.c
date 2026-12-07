@@ -157,7 +157,9 @@ static void testDelayedCommits()
     rFree(id);
 }
 
-/* Preserve partially unread stores for recovery before saving the readable records. */
+/*
+    Preserve partially unread stores for recovery before saving the readable records
+ */
 static void testPartialLoad()
 {
     Db     *db;

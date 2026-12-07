@@ -1,7 +1,6 @@
 {
     /*
-        The stress group. Its own agent on its own ports, started the same way as test/soak,
-        so a stress run that exhausts something cannot take another group's server with it.
+        The stress group runs its own agent on its own ports so exhausting it cannot affect other groups.
      */
     inherit: ['compiler', 'environment'],
     environment: {

@@ -1,15 +1,8 @@
 /*
     deny-files.tst.c - Deny-by-default filename policy
 
-    The file handler served any regular file under the document root that a route matched, and a
-    route matches on the path prefix, so a filename policy could not be expressed at all. Anything
-    that landed in the document tree - by a build step, a deployment script, an editor or a git
-    clone - was reachable: ".env", "*.bak", editor backups, source maps, and a ".git" directory
-    whose object store yields every secret ever committed.
-
-    The fixtures come from prep.sh. The dot-directory case is ".hidden" rather than ".git": a real
-    ".git" under the document root would make git treat site/ as a nested repository. The pattern
-    that refuses it, ".*", is the same one that refuses ".git".
+    Fixtures come from prep.sh. The dot-directory case uses ".hidden" since a real ".git" would make
+    site/ a nested repository; the same ".*" pattern refuses both.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -49,9 +42,7 @@ static void testDeniedNamesAreNotServed(void)
 }
 
 /*
-    Every segment is tested, not only the last, so the whole of a dot-directory is refused rather
-    than just its own name. This is the case that matters: "/.git" alone being refused while
-    "/.git/objects/ab/cdef" is served closes nothing.
+    Every segment is tested, not only the last, so the whole of a dot-directory is refused.
  */
 static void testDeniedDirectoryIsRefusedThroughout(void)
 {
@@ -93,7 +84,7 @@ static void testOrdinaryDocumentsStillServed(void)
 
 /*
     Configuring web.deny replaces the built-in list rather than adding to it, so a site that
-    genuinely serves a dot-directory can do so - but has to say so.
+    genuinely serves a dot-directory can do so explicitly.
  */
 static void testConfiguredDenyReplacesTheDefault(void)
 {

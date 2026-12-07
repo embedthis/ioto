@@ -1,14 +1,8 @@
 /*
     header-boundary.tst.c - Header blocks sized exactly to the rxHeaders buffer capacity
 
-    parseHeaders copies the header block into web->rxHeaders and then tokenises the request line in
-    place, so web->method, web->url and web->protocol are raw pointers into that buffer. When the
-    block filled the buffer exactly, rPutBlockToBuf skipped its trailing NUL and the deferred
-    rAddNullToBuf grew the buffer - reallocating and freeing the storage those three pointers named.
-    The freed bytes were then validated as the URL and emitted as the response status line, so the
-    reply began with garbage instead of "HTTP/1.1".
-
-    The trigger is the exact capacity, so each size is driven with its neighbours as controls.
+    web->method, url and protocol point into web->rxHeaders, so the buffer must not be reallocated when
+    the block fills it exactly. Each size is driven with its neighbours as controls.
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */
@@ -24,9 +18,8 @@ static char *HTTP;
 /************************************ Code ************************************/
 
 /*
-    Send a request whose header block - everything up to and including the terminating CRLF CRLF,
-    less that final CRLF - is exactly "block" bytes, by padding an X-Pad header. Returns the raw
-    response in buf.
+    Send a request whose header block, less the final CRLF, is exactly "block" bytes, by padding an
+    X-Pad header. Returns the raw response in buf.
  */
 static void requestWithBlock(size_t block, char *buf, size_t size)
 {
@@ -56,8 +49,7 @@ static void requestWithBlock(size_t block, char *buf, size_t size)
 }
 
 /*
-    Every size must produce a well-formed status line. A block at the buffer capacity used to
-    return one built from freed memory.
+    Every size must produce a well-formed status line.
  */
 static void checkBlock(size_t block)
 {

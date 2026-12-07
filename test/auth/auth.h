@@ -105,7 +105,8 @@ static char *makeHash(cchar *username, cchar *password)
 /*
     Change the User table through the unit app's admin-only fixture action. Returns the status.
  */
-static int changeUser(cchar *adminCookie, cchar *username, cchar *role, cchar *hash, bool remove)
+static int changeUserName(cchar *adminCookie, cchar *username, cchar *rename, cchar *role, cchar *hash,
+                          bool remove)
 {
     Url  *up;
     RBuf *buf;
@@ -114,6 +115,9 @@ static int changeUser(cchar *adminCookie, cchar *username, cchar *role, cchar *h
 
     buf = rAllocBuf(0);
     rPutToBuf(buf, "username=%s", username);
+    if (rename) {
+        rPutToBuf(buf, "&rename=%s", rename);
+    }
     if (role) {
         rPutToBuf(buf, "&role=%s", role);
     }
@@ -135,6 +139,11 @@ static int changeUser(cchar *adminCookie, cchar *username, cchar *role, cchar *h
     rFree(header);
     rFreeBuf(buf);
     return status;
+}
+
+static int changeUser(cchar *adminCookie, cchar *username, cchar *role, cchar *hash, bool remove)
+{
+    return changeUserName(adminCookie, username, NULL, role, hash, remove);
 }
 
 /*

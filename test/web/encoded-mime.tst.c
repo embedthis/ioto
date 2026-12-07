@@ -1,5 +1,5 @@
 /*
-    encoded-mime.tst.c - MIME and cache policy follow the decoded path (issue 21)
+    encoded-mime.tst.c - MIME and cache policy follow the decoded path
  */
 
 #include "test.h"
@@ -41,7 +41,7 @@ static void testDecodedMimeAndCache(void)
     checkResponse("/index%2Ehtml", "text/html", 0);
     checkResponse("/%69ndex.html", "text/html", 0);
     checkResponse("/index.%68tml", "text/html", 0);
-    checkResponse("/gone.css/../index%2Ehtml?a=b#c", "text/html", 0);
+    checkResponse("/gone.css/../index%2Ehtml?a=b", "text/html", 0);
     checkResponse("/", "text/html", 0);
     checkResponse("/trace/index%2Ehtml", "text/html", 0);
     checkResponse("/test/show", "application/json", 0);

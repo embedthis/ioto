@@ -156,9 +156,7 @@ static void lookupEvent(void)
     pending = rLookupEvent(event);
     tfalse(pending);
 
-    /*
-        An id that never existed, and the invalid id zero.
-     */
+    //  An id that never existed, and the invalid id zero.
     pending = rLookupEvent(1234567);
     tfalse(pending);
     pending = rLookupEvent(0);
@@ -197,17 +195,13 @@ static void runEventEarly(void)
     status = rRunEvent(event);
     teqi(status, 0);
 
-    /*
-        The event is now at the head of the list and due immediately, ahead of the blocker.
-     */
+    //  The event is now at the head of the list and due immediately, ahead of the blocker.
     due = rGetNextDueEvent();
     ttrue(due - rGetTicks() <= 0);
     pending = rLookupEvent(event);
     ttrue(pending);
 
-    /*
-        Without the relink this would block until the harness timeout.
-     */
+    //  Without the relink this would block until the harness timeout.
     result = rYieldFiber(0);
     tmatch(result, "done");
     teqi(eventCount, count + 1);
@@ -219,9 +213,7 @@ static void runEventEarly(void)
     status = rStopEvent(blocker);
     teqi(status, 0);
 
-    /*
-        An event that has already run cannot be brought forward again.
-     */
+    //  An event that has already run cannot be brought forward again.
     status = rRunEvent(event);
     teqi(status, R_ERR_CANT_FIND);
     status = rRunEvent(1234567);
@@ -267,9 +259,7 @@ static void fastEvent(void)
     rSleep(50);
     teqi(fastCount, count + 1);
 
-    /*
-        A fast event can be stopped before it runs like any other.
-     */
+    //  A fast event can be stopped before it runs like any other.
     event = rStartFastEvent((REventProc) fastProc, NULL, 5000);
     tneqz(event, 0);
     status = rStopEvent(event);
@@ -326,17 +316,13 @@ static void watches(void)
     teqi(watchCount, 1);
     tmatch(watchArg, "payload");
 
-    /*
-        The same triple again is a duplicate and is ignored.
-     */
+    //  The same triple again is a duplicate and is ignored.
     rWatch("watch-test", watchProc, (void*) 1);
     watchCount = 0;
     rSignalSync("watch-test", "payload");
     teqi(watchCount, 1);
 
-    /*
-        A different data value is a different watcher, so both fire.
-     */
+    //  A different data value is a different watcher, so both fire.
     rWatch("watch-test", watchProc, (void*) 2);
     watchCount = 0;
     rSignalSync("watch-test", "payload");
@@ -377,9 +363,7 @@ static void asyncSignal(void)
     rSignal("async-test");
     teqi(watchCount, 0);
 
-    /*
-        Yield long enough for the scheduled events to be serviced.
-     */
+    //  Yield long enough for the scheduled events to be serviced.
     rSleep(50);
     teqi(watchCount, 1);
 
@@ -388,9 +372,8 @@ static void asyncSignal(void)
 
 
 /*
-    Events that are not at the head of the queue. Every existing case scheduled one event and
-    acted on it, so the unlink-from-the-middle branches in rStopEvent, rRunEvent and rRunEvents
-    had never run, nor had the saturating delay.
+    Events that are not at the head of the queue: unlinking from the middle in rStopEvent,
+    rRunEvent and rRunEvents, and the saturating delay.
  */
 static int cornerFired;
 

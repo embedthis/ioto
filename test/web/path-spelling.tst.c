@@ -1,18 +1,10 @@
 /*
     path-spelling.tst.c - A URL must reach a file only by that file's own name
 
-    Route selection is the only authorization gate in the server and it matches the request path
-    byte for byte. The file system does not: APFS, HFS+, NTFS, vfat and exfat fold case, and
-    APFS and HFS+ fold Unicode normalization form. A request spelled differently from a protected
-    route therefore misses that route, falls through to a later unauthenticated route, and the
-    file system resolves it to the protected file anyway.
+    File systems may fold case and Unicode normalization, so a respelled request must not reach a
+    protected file through a later unauthenticated route.
 
-    Before the fix, /admin/secret.html returned 401 and /ADMIN/secret.html returned 200 with the
-    protected body.
-
-    These tests run over TLS. The plaintext path uses sendfile(2), which some sandboxed build
-    environments deny; the TLS path does not, so the assertions here are about the server rather
-    than about the host's syscall policy.
+    Runs over TLS because some sandboxed build environments deny sendfile(2).
 
     Copyright (c) All Rights Reserved. See details at the end of the file.
  */

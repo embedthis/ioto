@@ -132,12 +132,7 @@ PUBLIC char *cryptDecode64Block(cchar *input, size_t *outputLen, int flags)
         return NULL;
     }
     if (len == 0 || len % 4 != 0) {
-        /*
-            Reject the empty string here. With len == 0 the modulo test passes and the padding
-            probes below read input[-1] and input[-2] - two bytes before the allocation - and the
-            output size then underflows. Reachable pre-authentication: an "Authorization: Basic "
-            header with nothing after the scheme hands this an empty string.
-         */
+        //  Empty input would pass the modulo test, then the padding probes read before the buffer
         return NULL;
     }
     //  Padding is valid only as the last one or two characters: "xx==" or "xxx="
@@ -483,7 +478,7 @@ PUBLIC char *cryptGetFileMd5(cchar *path)
     int      fd;
 
     memset(hash, 0, CRYPT_MD5_SIZE);
-    if ((fd = open(path, O_RDONLY | O_BINARY, 0)) < 0) {
+    if ((fd = open(path, O_RDONLY | O_BINARY | O_CLOEXEC, 0)) < 0) {
         return 0;
     }
     cryptMd5Init(&ctx);
@@ -956,7 +951,7 @@ PUBLIC char *cryptGetFileSha256(cchar *path)
     int         fd;
 
     memset(hash, 0, CRYPT_SHA256_SIZE);
-    if ((fd = open(path, O_RDONLY | O_BINARY, 0)) < 0) {
+    if ((fd = open(path, O_RDONLY | O_BINARY | O_CLOEXEC, 0)) < 0) {
         return 0;
     }
     cryptSha256Init(&ctx);
@@ -1254,7 +1249,7 @@ PUBLIC char *cryptGetFileSha512(cchar *path)
     int         fd;
 
     memset(hash, 0, CRYPT_SHA512_SIZE);
-    if ((fd = open(path, O_RDONLY | O_BINARY, 0)) < 0) {
+    if ((fd = open(path, O_RDONLY | O_BINARY | O_CLOEXEC, 0)) < 0) {
         return 0;
     }
     cryptSha512Init(&ctx);
@@ -1886,21 +1881,15 @@ PUBLIC char *cryptEncodePassword(cchar *password, cchar *salt, size_t rounds)
     if (slen(password) > ME_CRYPT_MAX_PASSWORD) {
         return 0;
     }
-    /*
-        Bound work for rounds read from an untrusted stored hash.
-     */
+    //  Bound work for rounds read from an untrusted stored hash
     if (rounds == 0 || rounds > ME_CRYPT_MAX_ROUNDS) {
         return 0;
     }
     key = sfmt("%s:%s", salt, password);
 
     /*
-        The Blowfish key schedule reads exactly CRYPT_BLOWFISH_MAX_KEY bytes. Anything beyond that
-        offset never enters the hash, so a longer key would be silently truncated and two keys that
-        share a prefix would collide. Callers pass an identity-bound string here ("user:realm:pass"),
-        so a long identity would push the password past the limit and make every password verify.
-        Refuse rather than truncate: both cryptMakePassword and cryptCheckPassword route through
-        here, so refusing fails closed on creation and on verification alike.
+        The key schedule reads only CRYPT_BLOWFISH_MAX_KEY bytes. Refuse rather than truncate, otherwise
+        a long "user:realm" prefix would push the password out of the hash and any password would verify.
      */
     if (slen(key) > CRYPT_BLOWFISH_MAX_KEY) {
         rError("crypt", "Blowfish key of %d bytes exceeds the %d byte key schedule; refusing to "
@@ -2044,15 +2033,19 @@ PUBLIC int rGetPubKey(RKey *skey, uchar *buf, size_t bufsize)
 {
     AsyKey *key = skey;
     uchar  pubkey[MBEDTLS_MPI_MAX_SIZE];
-    size_t len;
+    int    len;
 
     memset(pubkey, 0, sizeof(pubkey));
-    if ((len = (size_t) mbedtls_pk_write_pubkey_der(key, pubkey, sizeof(pubkey))) == 0) {
+    if ((len = mbedtls_pk_write_pubkey_der(key, pubkey, sizeof(pubkey))) <= 0) {
         rTrace("crypt", "Cannot extract public key");
         return R_ERR_BAD_ARGS;
     }
-    sncopy((char*) buf, bufsize, (char*) &pubkey[sizeof(pubkey) - len], len);
-    return (int) len;
+    if ((size_t) len > bufsize) {
+        return R_ERR_WONT_FIT;
+    }
+    //  DER is binary and may contain NULs, so it must not go through a string copy
+    memcpy(buf, &pubkey[sizeof(pubkey) - (size_t) len], (size_t) len);
+    return len;
 }
 
 PUBLIC int rLoadPubKey(RKey *skey, uchar *buf, size_t bufsize)
@@ -2066,18 +2059,22 @@ PUBLIC int rLoadPubKey(RKey *skey, uchar *buf, size_t bufsize)
     return 0;
 }
 
-PUBLIC int rSign(RKey *skey, uchar *sum, size_t sumsize)
+PUBLIC ssize rSign(RKey *skey, uchar *sum, size_t sumsize, uchar *signature, size_t sigsize)
 {
     AsyKey *key = skey;
-    uchar  signature[MBEDTLS_MPI_MAX_SIZE];
+    uchar  sig[MBEDTLS_MPI_MAX_SIZE];
     size_t len;
 
-    if ((mbedtls_pk_sign(key, MBEDTLS_MD_SHA256, sum, (size_t) sumsize, signature, sizeof(signature), &len,
-                         mbedtls_ctr_drbg_random, rGetTlsRng())) < 0) {
+    if (mbedtls_pk_sign(key, MBEDTLS_MD_SHA256, sum, sumsize, sig, sizeof(sig), &len,
+                        mbedtls_ctr_drbg_random, rGetTlsRng()) < 0) {
         rTrace("crypt", "Cannot sign with key");
         return R_ERR_BAD_STATE;
     }
-    return 0;
+    if (len > sigsize) {
+        return R_ERR_WONT_FIT;
+    }
+    memcpy(signature, sig, len);
+    return (ssize) len;
 }
 
 /*
@@ -2129,18 +2126,23 @@ PUBLIC ssize rBase64Encode(cuchar *buf, size_t bufsize, char *dest, size_t destL
 {
     size_t len;
 
-    mbedtls_base64_encode((uchar*) dest, destLen, &len, buf, bufsize);
+    if (mbedtls_base64_encode((uchar*) dest, destLen, &len, buf, bufsize) != 0) {
+        return R_ERR_WONT_FIT;
+    }
     return (ssize) len;
 }
 
 PUBLIC ssize rBase64Decode(cchar *buf, size_t bufsize, uchar *dest, size_t destLen)
 {
     size_t len;
+    int    rc;
 
     if (bufsize <= 0) {
         bufsize = slen(buf);
     }
-    mbedtls_base64_decode(dest, destLen, &len, (cuchar*) buf, bufsize);
+    if ((rc = mbedtls_base64_decode(dest, destLen, &len, (cuchar*) buf, bufsize)) != 0) {
+        return (rc == MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL) ? R_ERR_WONT_FIT : R_ERR_BAD_DATA;
+    }
     return (ssize) len;
 }
 
@@ -2149,10 +2151,9 @@ PUBLIC ssize rBase64Decode(cchar *buf, size_t bufsize, uchar *dest, size_t destL
 /************************************ Password Utils ****************************/
 /*
     Get random bytes from the system.
-    The source is always non-blocking: getentropy() where available, otherwise /dev/urandom. Once the
-    kernel pool has been seeded /dev/urandom is as strong as /dev/random and, unlike /dev/random, cannot
-    stall the single-threaded runtime while the kernel withholds entropy. The block argument is advisory
-    and retained for API compatibility.
+    The source is always non-blocking: getentropy() where available, otherwise /dev/urandom. Once seeded,
+    /dev/urandom is as strong as /dev/random, and a blocking source would stall the single-threaded runtime.
+    The block argument is ignored.
     If the system does not have a secure random number generator, return -1.
     SECURITY Acceptable: it is the callers responsibility to ensure that the random number generator is secure
     and to manage the risk of using non-blocking random number generators that may have insufficient entropy.
@@ -2221,7 +2222,6 @@ PUBLIC int cryptGetRandomBytes(uchar *buf, size_t length, bool block)
     if (rc < 0) {
         return -1;
     }
-    //  Falls through to the shared success return, as the other backends do
 
 #elif ME_COM_MBEDTLS
     /*
@@ -2244,8 +2244,7 @@ PUBLIC int cryptGetRandomBytes(uchar *buf, size_t length, bool block)
     return -1;
 #endif
 #if ME_UNIX_LIKE || ME_WIN_LIKE || ME_COM_MBEDTLS
-    //  Every backend arm falls through to here on success. Guarded because the no-RNG arm above
-    //  always returns, which would otherwise make this unreachable.
+    //  Guarded because the no-RNG arm always returns
     (void) block;
     return 0;
 #endif
@@ -2367,6 +2366,9 @@ PUBLIC bool cryptMatch(cchar *s1, cchar *s2)
     size_t i, len1, len2, maxLen;
     uchar  c, lengthDiff;
 
+    if (s1 == NULL || s2 == NULL) {
+        return 0;
+    }
     len1 = slen(s1);
     len2 = slen(s2);
 

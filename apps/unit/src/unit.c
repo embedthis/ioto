@@ -12,6 +12,7 @@
 #endif
 
 #define UNIT_TIMEOUT (2 * 60 * TPS)
+#define DEEP_NESTING 40                 //  Deeper than ME_JSON_MAX_RECURSION
 
 /************************************ Forwards ********************************/
 
@@ -49,15 +50,13 @@ static int invokeTest(cchar *name);
 
 /*********************************** Code *************************************/
 /*
-    Scenario fixtures for test/soak and test/stress. They exist so those groups can reach the
-    upload filter, the WebSocket upgrade, the database and the session table through the
-    assembled agent. Every reply contains only what the server itself produced, and nothing is
-    written to disk under a name taken from a request.
+    Scenario fixtures for test/soak and test/stress, reaching the upload filter, WebSocket upgrade,
+    database and session table through the assembled agent. Replies contain only server-produced data, and
+    nothing is written to disk under a name taken from a request.
  */
 #if SERVICES_WEB
 /*
-    Report the authenticated user. Reached through a route that requires the "user" role, so it
-    only answers a request carrying a live session.
+    Report the authenticated user. The route requires the "user" role, so only a live session reaches it.
  */
 static void whoamiAction(Web *web)
 {
@@ -67,8 +66,7 @@ static void whoamiAction(Web *web)
 }
 
 /*
-    Resident set of this process in KB, as the operating system accounts it - the figure ps
-    prints. Zero where the platform is not supported, and a soak skips rather than assert on it.
+    Resident set of this process in KB, as ps reports it. Zero where the platform is not supported.
  */
 static int64 residentKb(void)
 {
@@ -95,8 +93,7 @@ static int64 residentKb(void)
 }
 
 /*
-    Open descriptors in this process. A descriptor never closed is the leak that takes a device
-    down after a week, and it is invisible to the allocator.
+    Open descriptors in this process, to catch descriptor leaks the allocator cannot see
  */
 static int openDescriptors(void)
 {
@@ -119,8 +116,7 @@ static int openDescriptors(void)
 }
 
 /*
-    Report the operating system's view of this process and the live session count, so a soak
-    can sample them either side of its workload without ps, lsof or a pid.
+    Report process RSS, open descriptors and live session count for soak sampling
  */
 static void statsAction(Web *web)
 {
@@ -169,10 +165,8 @@ static void echoEvent(WebSocket *ws, int event, cchar *buf, size_t len, Web *web
 static void echoAction(Web *web)
 {
     /*
-        "upgraded", not "upgrade". web->upgrade is the Upgrade header's value, so it is non-null for
-        any Upgrade at all - "h2c", "x", or an empty one - and handleRequest performs the upgrade
-        only for "websocket". The guard therefore passed with web->webSocket still null, and
-        webSocketRun stores through it. web->upgraded is set only after the upgrade completes.
+        Test "upgraded", not "upgrade": web->upgrade is set for any Upgrade header, but web->webSocket
+        exists only once a WebSocket upgrade completes
      */
     if (!web->upgraded) {
         webError(web, 400, "Connection not upgraded to WebSocket");
@@ -186,9 +180,8 @@ static void echoAction(Web *web)
 #define CHURN_KEYS 100
 
 /*
-    Upsert one Churn item under a key that cycles through a fixed set, read it back, and report
-    how many items the model holds. Repeated calls keep the table at CHURN_KEYS items while the
-    journal takes every write.
+    Upsert a Churn item under a cycling key, read it back, and report the item count.
+    The table stays at CHURN_KEYS items while the journal takes every write.
  */
 static void churnAction(Web *web)
 {
@@ -221,7 +214,7 @@ static void churnAction(Web *web)
 static void userAction(Web *web)
 {
     const DbItem *item;
-    cchar        *username, *password, *role;
+    cchar        *username, *password, *role, *rename;
     bool         ok;
 
     if ((username = getParam(web, "username", NULL)) == 0) {
@@ -231,12 +224,13 @@ static void userAction(Web *web)
     item = dbFindOne(ioto->db, "User", DB_PROPS("username", username), NULL);
     role = getParam(web, "role", item ? dbField(item, "role") : "user");
     password = getParam(web, "password", item ? dbField(item, "password") : "");
+    rename = getParam(web, "rename", username);
 
     if (smatch(getParam(web, "remove", "0"), "1")) {
         ok = item && dbRemove(ioto->db, "User", DB_PROPS("id", dbField(item, "id")), NULL) == 1;
     } else if (item) {
         ok = dbUpdate(ioto->db, "User",
-                      DB_PROPS("id", dbField(item, "id"), "username", username, "role", role, "password", password),
+                      DB_PROPS("id", dbField(item, "id"), "username", rename, "role", role, "password", password),
                       NULL) != 0;
     } else {
         ok = dbCreate(ioto->db, "User", DB_PROPS("username", username, "role", role, "password", password),
@@ -286,6 +280,19 @@ static void itemAction(Web *web)
 }
 
 
+static void validatedItemsAction(Web *web)
+{
+    RList *items;
+
+    if (!initBlobs() || (items = dbFind(ioto->db, "Blob", NULL, NULL)) == 0) {
+        webWriteResponse(web, 500, "Cannot read Blob: %s", dbGetError(ioto->db));
+        return;
+    }
+    webWriteValidatedItems(web, items, NULL);
+    rFreeList(items);
+}
+
+
 static void itemsAction(Web *web)
 {
     RList *items;
@@ -297,6 +304,47 @@ static void itemsAction(Web *web)
     webWriteItems(web, items);
     webFinalize(web);
     rFreeList(items);
+}
+
+
+/*
+    List a shallow item beside one nested deeper than the JSON serializer accepts. The database
+    refuses to store such an item, so the items are built here.
+ */
+static void deepItemsAction(Web *web)
+{
+    DbItem shallow, nested;
+    RBuf   *buf;
+    RList  *items;
+    int    i;
+
+    buf = rAllocBuf(0);
+    for (i = 0; i < DEEP_NESTING; i++) {
+        rPutStringToBuf(buf, "{a: ");
+    }
+    rPutCharToBuf(buf, '1');
+    for (i = 0; i < DEEP_NESTING; i++) {
+        rPutCharToBuf(buf, '}');
+    }
+    rAddNullToBuf(buf);
+
+    memset(&shallow, 0, sizeof(shallow));
+    memset(&nested, 0, sizeof(nested));
+    shallow.json = jsonParse("{key: 'shallow'}", 0);
+    nested.json = jsonParse(rGetBufStart(buf), 0);
+    rFreeBuf(buf);
+    if (!shallow.json || !nested.json) {
+        webWriteResponse(web, 500, "Cannot build Deep items");
+    } else {
+        items = rAllocList(0, 0);
+        rAddItem(items, &shallow);
+        rAddItem(items, &nested);
+        webWriteItems(web, items);
+        webFinalize(web);
+        rFreeList(items);
+    }
+    jsonFree(shallow.json);
+    jsonFree(nested.json);
 }
 #endif
 #endif /* SERVICES_WEB */
@@ -333,7 +381,13 @@ PUBLIC int ioStart(void)
     webAddAction(ioto->webHost, "/api/public/churn", churnAction, NULL);
     webAddAction(ioto->webHost, "/api/public/item", itemAction, NULL);
     webAddAction(ioto->webHost, "/api/public/items", itemsAction, NULL);
+    webAddAction(ioto->webHost, "/api/public/deep-items", deepItemsAction, NULL);
+    webAddAction(ioto->webHost, "/api/public/validated-items", validatedItemsAction, NULL);
     webAddAction(ioto->webHost, "/api/admin/user", userAction, "admin");
+    //  test/login-direct runs without web.auth.login, so the app installs the login action itself
+    if (!jsonGet(ioto->config, 0, "web.auth.login", 0)) {
+        webAddAction(ioto->webHost, "/api/public/login", webLoginUser, NULL);
+    }
 #endif
 #endif
     return 0;

@@ -138,17 +138,12 @@ static void testTryLock(void)
     got = rTryLock(lp);
     ttrue(got);
 
-    /*
-        Recursive: the owning thread may take it again rather than deadlocking on itself.
-     */
+    //  Recursive: the owning thread may take it again
     got = rTryLock(lp);
     ttrue(got);
     rUnlock(lp);
     rUnlock(lp);
 
-    /*
-        Free again afterwards.
-     */
     got = rTryLock(lp);
     ttrue(got);
     rUnlock(lp);
@@ -164,8 +159,7 @@ static void testTryLock(void)
     A lock held by another thread cannot be taken. This is the case rTryLock exists for, and it
     is the only one that needs a second thread.
 
-    The helper touches nothing but pthread primitives and two volatile ints - the runtime is not
-    thread safe, and a foreign thread may not call into it.
+    The helper uses only pthread primitives and two volatile ints: a foreign thread may not call the runtime.
  */
 static volatile int helperHolding;
 static volatile int helperRelease;
@@ -200,10 +194,7 @@ static void testTryLockContended(void)
         rFreeLock(contended);
         return;
     }
-    /*
-        Wait for the helper to take the lock. rSleep yields the fiber, so the runtime keeps
-        running while the other thread makes progress.
-     */
+    //  Wait for the helper to take the lock. rSleep yields so the runtime keeps running.
     for (i = 0; i < 500 && !helperHolding; i++) {
         rSleep(2);
     }
@@ -218,9 +209,6 @@ static void testTryLockContended(void)
     }
     tfalse(helperHolding);
 
-    /*
-        Once released it is available again.
-     */
     got = rTryLock(contended);
     ttrue(got);
     rUnlock(contended);
@@ -232,7 +220,7 @@ static void testTryLockContended(void)
 
 /*
     The thread identity accessors. Every test in this file runs on the main thread, so the two
-    must agree here - and must not be null, since callers use them as identity tokens.
+    must agree, and must not be null since callers use them as identity tokens.
  */
 static void testThreadIdentity(void)
 {
@@ -242,14 +230,10 @@ static void testThreadIdentity(void)
     main = rGetMainThread();
     ttrue(current == main);
 
-    /*
-        Stable across calls.
-     */
+    //  Stable across calls
     ttrue(rGetCurrentThread() == current);
 
-    /*
-        A barrier is a no-op to observe but must be safe to call.
-     */
+    //  A barrier is a no-op to observe but must be safe to call
     rMemoryBarrier();
     ttrue(1);
 }
@@ -278,9 +262,6 @@ static void testStaticLock(void)
 
     rTermLock(&lock);
 
-    /*
-        The global lock is the same machinery under a fixed name.
-     */
     rGlobalLock();
     rGlobalUnlock();
     ttrue(1);
